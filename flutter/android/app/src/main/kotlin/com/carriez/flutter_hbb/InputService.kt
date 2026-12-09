@@ -9,6 +9,7 @@ package com.carriez.flutter_hbb
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.os.Build
 import android.os.Bundle
@@ -101,6 +102,58 @@ class InputService : AccessibilityService() {
     private var lastY = 0
 
     private val volumeController: VolumeController by lazy { VolumeController(applicationContext.getSystemService(AUDIO_SERVICE) as AudioManager) }
+
+    // Fallback screen capture.
+    //
+    // AccessibilityService.takeScreenshot (API 30+) reads the framebuffer with
+    // no MediaProjection and no consent dialog, so a device whose operator never
+    // tapped "start now" -- and a device just rebooted, where the projection
+    // token is gone -- can still be seen. The OS throttles it to roughly one
+    // frame every few hundred ms, so this is a low-rate picture, not the
+    // full-speed path; MainService drives the timing and owns the frame
+    // pipeline, and this only turns one screenshot into a software bitmap.
+    private val screenshotExecutor: java.util.concurrent.ExecutorService =
+        java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    fun requestScreenshot(onResult: (Bitmap?) -> Unit) {
+        try {
+            takeScreenshot(
+                android.view.Display.DEFAULT_DISPLAY,
+                screenshotExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        var out: Bitmap? = null
+                        try {
+                            screenshot.hardwareBuffer.use { hb ->
+                                val wrapped = Bitmap.wrapHardwareBuffer(hb, screenshot.colorSpace)
+                                // wrapHardwareBuffer gives a HARDWARE bitmap whose
+                                // pixels cannot be read on the CPU; copy it to a
+                                // software ARGB_8888 bitmap, whose in-memory byte
+                                // order is R,G,B,A -- the RGBA the Rust side expects.
+                                out = wrapped?.copy(Bitmap.Config.ARGB_8888, false)
+                                wrapped?.recycle()
+                            }
+                        } catch (e: Exception) {
+                            Log.e(logTag, "screenshot conversion failed: $e")
+                        }
+                        onResult(out)
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        // ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT (2) is expected
+                        // when polling faster than the OS allows; the caller simply
+                        // tries again on the next tick.
+                        Log.d(logTag, "takeScreenshot failed, code=$errorCode")
+                        onResult(null)
+                    }
+                }
+            )
+        } catch (e: Exception) {
+            Log.e(logTag, "takeScreenshot threw: $e")
+            onResult(null)
+        }
+    }
 
     @RequiresApi(Build.VERSION_CODES.N)
     fun onMouseInput(mask: Int, _x: Int, _y: Int) {

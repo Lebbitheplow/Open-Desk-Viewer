@@ -223,6 +223,24 @@ class MainService : Service() {
     // audio
     private val audioRecordHandle = AudioRecordHandle(this, { isStart }, { isAudioStart })
 
+    // Fallback screen capture via the accessibility service.
+    //
+    // When no MediaProjection is held -- the service was never granted the
+    // PROJECT_MEDIA op, or the token did not survive a reboot, or nobody tapped
+    // the consent dialog -- an authorized connection would otherwise see a black
+    // screen. If the accessibility service is enabled we instead poll
+    // AccessibilityService.takeScreenshot and feed the same raw-frame pipeline.
+    // It is a low frame rate (the OS throttles it), so it is strictly a fallback
+    // the real projection path hot-swaps over when it becomes available, but it
+    // means an unattended device is viewable with nothing but the accessibility
+    // grant the product already requires for input.
+    private var usingFallbackCapture = false
+    private var fallbackCaptureBuffer: ByteBuffer? = null
+    // The OS rejects screenshots taken closer together than roughly this; asking
+    // a little faster than the floor keeps the rate near the cap without a busy
+    // loop of rejections.
+    private val fallbackCaptureIntervalMs = 250L
+
     // notification
     private lateinit var notificationManager: NotificationManager
     private lateinit var notificationChannel: String
@@ -512,34 +530,105 @@ class MainService : Service() {
         if (isStart) {
             return true
         }
-        if (mediaProjection == null) {
-            Log.w(logTag, "startCapture fail,mediaProjection is null")
-            return false
-        }
-        
+
         updateScreenInfo(resources.configuration.orientation)
         Log.d(logTag, "Start Capture")
-        surface = createSurface()
 
-        if (useVP9) {
-            startVP9VideoRecorder(mediaProjection!!)
+        // No projection: fall back to accessibility screenshots if we can, so an
+        // unattended or just-rebooted device is still viewable instead of black.
+        val useFallback = mediaProjection == null
+        if (useFallback) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !InputService.isOpen) {
+                Log.w(logTag, "startCapture fail: no MediaProjection, and no accessibility screenshot fallback (sdk=${Build.VERSION.SDK_INT}, input=${InputService.isOpen})")
+                return false
+            }
+            Log.i(logTag, "startCapture: no MediaProjection, using accessibility screenshot fallback")
+            prepareFallbackBuffer()
+            usingFallbackCapture = true
         } else {
-            startRawVideoRecorder(mediaProjection!!)
-        }
+            surface = createSurface()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (!audioRecordHandle.createAudioRecorder(false, mediaProjection)) {
-                Log.d(logTag, "createAudioRecorder fail")
+            if (useVP9) {
+                startVP9VideoRecorder(mediaProjection!!)
             } else {
-                Log.d(logTag, "audio recorder start")
-                audioRecordHandle.startAudioRecorder()
+                startRawVideoRecorder(mediaProjection!!)
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                if (!audioRecordHandle.createAudioRecorder(false, mediaProjection)) {
+                    Log.d(logTag, "createAudioRecorder fail")
+                } else {
+                    Log.d(logTag, "audio recorder start")
+                    audioRecordHandle.startAudioRecorder()
+                }
             }
         }
+
         checkMediaPermission()
         _isStart = true
         FFI.setFrameRawEnable("video",true)
         MainActivity.rdClipboardManager?.setCaptureStarted(_isStart)
+        if (usingFallbackCapture && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            scheduleFallbackScreenshot()
+        }
         return true
+    }
+
+    private fun prepareFallbackBuffer() {
+        val size = SCREEN_INFO.width * SCREEN_INFO.height * 4
+        if (size <= 0) return
+        val buf = fallbackCaptureBuffer
+        if (buf == null || buf.capacity() != size) {
+            fallbackCaptureBuffer = ByteBuffer.allocateDirect(size)
+        }
+    }
+
+    // Poll one screenshot, push it, then schedule the next from the callback so
+    // we never outrun the OS rate limit. Stops as soon as capture stops or the
+    // accessibility service goes away.
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun scheduleFallbackScreenshot() {
+        if (!isStart || !usingFallbackCapture) return
+        val svc = InputService.ctx
+        if (svc == null) {
+            Log.w(logTag, "fallback capture: accessibility service gone, stopping")
+            return
+        }
+        svc.requestScreenshot { bmp ->
+            if (bmp != null && isStart && usingFallbackCapture) {
+                pushFallbackFrame(bmp)
+            }
+            bmp?.recycle()
+            if (isStart && usingFallbackCapture) {
+                serviceHandler?.postDelayed({ scheduleFallbackScreenshot() }, fallbackCaptureIntervalMs)
+            }
+        }
+    }
+
+    private fun pushFallbackFrame(src: android.graphics.Bitmap) {
+        try {
+            val w = SCREEN_INFO.width
+            val h = SCREEN_INFO.height
+            if (w <= 0 || h <= 0) return
+            // The Rust side infers row stride from len/height and takes width
+            // from SCREEN_INFO, so the bitmap must be exactly SCREEN_INFO-sized.
+            val scaled = if (src.width != w || src.height != h) {
+                android.graphics.Bitmap.createScaledBitmap(src, w, h, false)
+            } else {
+                src
+            }
+            prepareFallbackBuffer()
+            val buf = fallbackCaptureBuffer ?: return
+            buf.rewind()
+            scaled.copyPixelsToBuffer(buf)
+            buf.rewind()
+            FFI.onVideoFrameUpdate(buf)
+            if (scaled !== src) {
+                scaled.recycle()
+            }
+        } catch (e: Exception) {
+            Log.e(logTag, "pushFallbackFrame failed: $e")
+        }
     }
 
     @Synchronized
@@ -548,6 +637,8 @@ class MainService : Service() {
         FFI.setFrameRawEnable("video",false)
         _isStart = false
         MainActivity.rdClipboardManager?.setCaptureStarted(_isStart)
+        // stop the fallback screenshot loop; its next tick sees this and returns
+        usingFallbackCapture = false
         // release video
         if (reuseVirtualDisplay) {
             // The virtual display video projection can be paused by calling `setSurface(null)`.
