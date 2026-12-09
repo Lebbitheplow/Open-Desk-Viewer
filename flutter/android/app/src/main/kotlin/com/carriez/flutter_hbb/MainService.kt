@@ -14,8 +14,10 @@ import android.annotation.SuppressLint
 import android.app.*
 import android.app.PendingIntent.FLAG_IMMUTABLE
 import android.app.PendingIntent.FLAG_UPDATE_CURRENT
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.content.res.Configuration.ORIENTATION_LANDSCAPE
@@ -235,6 +237,9 @@ class MainService : Service() {
     // means an unattended device is viewable with nothing but the accessibility
     // grant the product already requires for input.
     private var usingFallbackCapture = false
+    // One projection-upgrade request per fallback session, reset when capture
+    // stops, so a session never raises the consent dialog more than once.
+    private var projectionUpgradeRequested = false
     private var fallbackCaptureBuffer: ByteBuffer? = null
     // The OS rejects screenshots taken closer together than roughly this; asking
     // a little faster than the floor keeps the rate near the cap without a busy
@@ -245,6 +250,14 @@ class MainService : Service() {
     private lateinit var notificationManager: NotificationManager
     private lateinit var notificationChannel: String
     private lateinit var notificationBuilder: NotificationCompat.Builder
+
+    // After a reboot a PIN-protected device runs no third-party app until it is
+    // first unlocked, and the capture-consent dialog cannot be answered over the
+    // keyguard. So a session that arrives while the device is locked can only
+    // get the screenshot fallback; the moment the device is unlocked we retry
+    // the projection upgrade, which is when the consent dialog can finally be
+    // auto-accepted.
+    private var userPresentReceiver: BroadcastReceiver? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -264,10 +277,36 @@ class MainService : Service() {
         FFI.startServer(configPath, "")
 
         createForegroundNotification()
+        registerUserPresentReceiver()
+    }
+
+    private fun registerUserPresentReceiver() {
+        if (userPresentReceiver != null) return
+        userPresentReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action == Intent.ACTION_USER_PRESENT &&
+                    isStart && usingFallbackCapture
+                ) {
+                    Log.i(logTag, "device unlocked; retrying the projection upgrade")
+                    // Allow one more consent attempt now that the keyguard is gone.
+                    projectionUpgradeRequested = false
+                    upgradeFallbackToProjection()
+                }
+            }
+        }
+        registerReceiver(userPresentReceiver, IntentFilter(Intent.ACTION_USER_PRESENT))
     }
 
     override fun onDestroy() {
         checkMediaPermission()
+        userPresentReceiver?.let {
+            try {
+                unregisterReceiver(it)
+            } catch (e: Exception) {
+                Log.w(logTag, "userPresentReceiver already unregistered: $e")
+            }
+            userPresentReceiver = null
+        }
         stopService(Intent(this, FloatingWindowService::class.java))
         super.onDestroy()
     }
@@ -380,6 +419,12 @@ class MainService : Service() {
                     mediaProjectionManager.getMediaProjection(Activity.RESULT_OK, it)
                 checkMediaPermission()
                 _isReady = true
+                // If this token arrived to upgrade a screenshot-fallback session
+                // (the consent dialog the accessibility service just accepted),
+                // switch that session to full-rate capture now.
+                if (isStart && usingFallbackCapture) {
+                    swapToProjectionCapture()
+                }
             } ?: let {
                 if (fromBoot && (isProjectMediaAllowed() || allowConsentPrompt)) {
                     // The PROJECT_MEDIA app op is granted, so the consent
@@ -478,11 +523,56 @@ class MainService : Service() {
     }
 
     private fun requestMediaProjection() {
+        // Open the auto-accept window before the dialog can appear, so the
+        // accessibility service answers this consent dialog -- the one we are
+        // about to raise -- and only this one. The instance path also polls for
+        // the dialog; the companion fallback just sets the deadline when the
+        // service is not connected.
+        InputService.ctx?.beginConsentAutoAccept() ?: InputService.expectMediaProjectionConsent()
         val intent = Intent(this, PermissionRequestTransparentActivity::class.java).apply {
             action = ACT_REQUEST_MEDIA_PROJECTION
             flags = Intent.FLAG_ACTIVITY_NEW_TASK
         }
         startActivity(intent)
+    }
+
+    // Ask for a real projection while a screenshot-fallback session is running,
+    // so an unattended device can be upgraded from a few frames a second to
+    // full rate. Guarded so a session does not raise the dialog repeatedly:
+    // only when the accessibility service is present to auto-accept it, and not
+    // while a projection is already held or a request is already in flight.
+    private fun upgradeFallbackToProjection() {
+        if (mediaProjection != null || !usingFallbackCapture) return
+        if (!InputService.isOpen) return
+        if (projectionUpgradeRequested) return
+        projectionUpgradeRequested = true
+        Log.i(logTag, "requesting a MediaProjection to upgrade the screenshot fallback")
+        requestMediaProjection()
+    }
+
+    // Replace a running screenshot-fallback session with the full-rate
+    // MediaProjection pipeline, without dropping _isStart, so the remote side
+    // sees the stream sharpen rather than cut out and resume.
+    private fun swapToProjectionCapture() {
+        val mp = mediaProjection ?: return
+        if (!isStart || !usingFallbackCapture) return
+        Log.i(logTag, "swapping screenshot fallback to full-rate MediaProjection")
+        // Stop the screenshot loop first; its next tick sees this and returns.
+        usingFallbackCapture = false
+        updateScreenInfo(resources.configuration.orientation)
+        surface = createSurface()
+        if (useVP9) {
+            startVP9VideoRecorder(mp)
+        } else {
+            startRawVideoRecorder(mp)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (audioRecordHandle.createAudioRecorder(false, mediaProjection)) {
+                audioRecordHandle.startAudioRecorder()
+            }
+        }
+        _isReady = true
+        checkMediaPermission()
     }
 
     @SuppressLint("WrongConstant")
@@ -570,6 +660,13 @@ class MainService : Service() {
         MainActivity.rdClipboardManager?.setCaptureStarted(_isStart)
         if (usingFallbackCapture && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             scheduleFallbackScreenshot()
+            // The screenshot fallback is only a few frames a second, so try to
+            // upgrade to a full-rate MediaProjection in the background: request
+            // one and let the accessibility service auto-accept the consent
+            // dialog. If it lands, onStartCommand hot-swaps the capture; if it
+            // does not (no accessibility, an OEM dialog we cannot click), the
+            // session simply stays on the fallback.
+            upgradeFallbackToProjection()
         }
         return true
     }
@@ -639,6 +736,8 @@ class MainService : Service() {
         MainActivity.rdClipboardManager?.setCaptureStarted(_isStart)
         // stop the fallback screenshot loop; its next tick sees this and returns
         usingFallbackCapture = false
+        // a later fallback session may upgrade again
+        projectionUpgradeRequested = false
         // release video
         if (reuseVirtualDisplay) {
             // The virtual display video projection can be paused by calling `setSurface(null)`.

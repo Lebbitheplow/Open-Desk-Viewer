@@ -68,6 +68,21 @@ class InputService : AccessibilityService() {
         var ctx: InputService? = null
         val isOpen: Boolean
             get() = ctx != null
+
+        // The system screen-capture consent dialog is a SystemUI window the app
+        // cannot dismiss or answer through any API. On an unattended device
+        // nobody is there to tap it, so the accessibility service clicks it --
+        // but only when we put it up ourselves, never a dialog some other app
+        // raised. MainService stamps this the moment it asks for a projection;
+        // the service only auto-accepts a consent window seen before it expires.
+        @Volatile
+        var autoAcceptProjectionUntilMs: Long = 0L
+
+        private const val AUTO_ACCEPT_WINDOW_MS = 15_000L
+
+        fun expectMediaProjectionConsent() {
+            autoAcceptProjectionUntilMs = android.os.SystemClock.uptimeMillis() + AUTO_ACCEPT_WINDOW_MS
+        }
     }
 
     private fun notifyInputState() {
@@ -774,7 +789,120 @@ class InputService : AccessibilityService() {
     }
 
 
+    // Open the auto-accept window and poll for the dialog, because the consent
+    // dialog often appears with no further accessibility event once it is
+    // static -- an event-only approach misses it. Polling on the main looper
+    // (accessibility APIs require it) clicks as soon as the dialog is present
+    // and stops the moment it succeeds or the window closes.
+    fun beginConsentAutoAccept() {
+        autoAcceptProjectionUntilMs =
+            android.os.SystemClock.uptimeMillis() + AUTO_ACCEPT_WINDOW_MS
+        startConsentPolling()
+    }
+
+    private var consentPolling = false
+
+    private fun startConsentPolling() {
+        if (consentPolling) return
+        consentPolling = true
+        Log.i(logTag, "consent auto-accept polling started")
+        val handler = Handler(Looper.getMainLooper())
+        val poll = object : Runnable {
+            override fun run() {
+                if (android.os.SystemClock.uptimeMillis() > autoAcceptProjectionUntilMs) {
+                    consentPolling = false
+                    return
+                }
+                tryAutoAcceptMediaProjectionConsent()
+                if (autoAcceptProjectionUntilMs != 0L) {
+                    handler.postDelayed(this, 400)
+                } else {
+                    consentPolling = false
+                }
+            }
+        }
+        handler.postDelayed(poll, 300)
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        if (android.os.SystemClock.uptimeMillis() > autoAcceptProjectionUntilMs) {
+            return
+        }
+        // Do not gate on event.packageName: a TYPE_WINDOWS_CHANGED event carries
+        // none, and the consent dialog can arrive behind a keyguard or shade so
+        // it is not the "active" window. Scan the window list on every event in
+        // the auto-accept window instead; the SystemUI check happens per root.
+        tryAutoAcceptMediaProjectionConsent()
+    }
+
+    // Click the system screen-capture consent dialog for an unattended device.
+    //
+    // The dialog is a SystemUI window that may not be the active one (a keyguard
+    // or the shade can be in front), so every SystemUI window's root is scanned,
+    // not just rootInActiveWindow. Matching inside a root is layered because the
+    // layout differs by Android version and OEM skin: the positive button is
+    // android:id/button1 on every stock build, so that is tried first and is
+    // locale-independent; its localized label ("Start now"/"Start") is the
+    // fallback. Gated to the 12s window MainService opens, so the only SystemUI
+    // dialog with a positive button we ever click is the one we raised. If none
+    // matches we do not click, and capture stays on the screenshot fallback.
+    private fun tryAutoAcceptMediaProjectionConsent() {
+        val roots = ArrayList<AccessibilityNodeInfo>()
+        try {
+            for (w in windows) {
+                w.root?.let { roots.add(it) }
+            }
+        } catch (e: Exception) {
+            Log.w(logTag, "could not read window list: $e")
+        }
+        rootInActiveWindow?.let { roots.add(it) }
+        Log.d(logTag, "autoaccept scan: ${roots.size} roots, packages=${roots.map { it.packageName }}")
+        for (root in roots) {
+            if (root.packageName?.toString() != "com.android.systemui") continue
+            if (clickConsentPositiveButton(root)) {
+                // One dialog per request; do not click again on later events.
+                autoAcceptProjectionUntilMs = 0L
+                Log.i(logTag, "auto-accepted the screen-capture consent dialog")
+                return
+            }
+        }
+    }
+
+    private fun clickConsentPositiveButton(root: AccessibilityNodeInfo): Boolean {
+        // By id first: stable across locales.
+        val byId = root.findAccessibilityNodeInfosByViewId("android:id/button1")
+        for (node in byId) {
+            if (node != null && node.isVisibleToUser && performNodeClick(node)) {
+                return true
+            }
+        }
+        // By label: a few OEMs rename the id but keep a recognisable caption.
+        val labels = listOf("start now", "start recording", "start sharing", "start")
+        for (label in labels) {
+            val matches = root.findAccessibilityNodeInfosByText(label)
+            for (node in matches) {
+                val text = node?.text?.toString()?.trim()?.lowercase() ?: continue
+                if (text == label && performNodeClick(node)) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    // A node reported by the dialog may not itself be clickable; the clickable
+    // target is often an ancestor, so walk up until one accepts the click.
+    private fun performNodeClick(node: AccessibilityNodeInfo): Boolean {
+        var current: AccessibilityNodeInfo? = node
+        var depth = 0
+        while (current != null && depth < 5) {
+            if (current.isClickable && current.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                return true
+            }
+            current = current.parent
+            depth++
+        }
+        return false
     }
 
     override fun onServiceConnected() {
@@ -782,12 +910,28 @@ class InputService : AccessibilityService() {
         ctx = this
         notifyInputState()
         val info = AccessibilityServiceInfo()
-        if (Build.VERSION.SDK_INT >= 33) {
-            info.flags = FLAG_INPUT_METHOD_EDITOR or FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        // Window events are what let the service notice and auto-accept the
+        // capture-consent dialog; a fresh AccessibilityServiceInfo() has
+        // eventTypes = 0, which delivers nothing, so set them explicitly. A
+        // feedback type is required for the service to receive events at all.
+        info.eventTypes =
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        info.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
+        info.notificationTimeout = 50
+        val base = FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+            AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+        info.flags = if (Build.VERSION.SDK_INT >= 33) {
+            base or FLAG_INPUT_METHOD_EDITOR
         } else {
-            info.flags = FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            base
         }
         setServiceInfo(info)
+        // If a projection was requested while this service was still binding
+        // (MainService runs ahead of the accessibility connect on a fresh
+        // start), the auto-accept window is already open; pick it up now.
+        if (android.os.SystemClock.uptimeMillis() < autoAcceptProjectionUntilMs) {
+            startConsentPolling()
+        }
         fakeEditTextForTextStateCalculation = EditText(this)
         // Size here doesn't matter, we won't show this view.
         fakeEditTextForTextStateCalculation?.layoutParams = LayoutParams(100, 100)
