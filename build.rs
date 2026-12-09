@@ -106,6 +106,7 @@ fn odv_rerun_on_deployment_env() {
         "ODV_API_SERVER",
         "ODV_RS_PUB_KEY",
         "ODV_ENROLLMENT_TOKEN",
+        "ODV_ALLOW_INSECURE_TLS",
     ] {
         println!("cargo:rerun-if-env-changed={}", var);
     }

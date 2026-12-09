@@ -2167,6 +2167,15 @@ const ODV_LOCKED_SETTINGS: &[(&str, Option<&str>)] = &[
     ("relay-server", option_env!("ODV_RELAY_SERVER")),
     ("api-server", option_env!("ODV_API_SERVER")),
     ("key", option_env!("ODV_RS_PUB_KEY")),
+    // A self-hosted deployment usually terminates TLS with its own internal CA,
+    // which no device trust store knows, so every heartbeat and enrolment to its
+    // api-server fails verification and the device never joins the fleet -- the
+    // client's own accept-invalid-cert fallback stays disabled unless this option
+    // is on (libs/hbb_common/src/tls.rs). A deployment opts in by building with
+    // ODV_ALLOW_INSECURE_TLS=Y; left unset, the client keeps strict verification,
+    // so a deployment with a publicly trusted certificate is unaffected. Locked,
+    // because a heartbeat response must not be able to turn it off.
+    ("allow-insecure-tls-fallback", option_env!("ODV_ALLOW_INSECURE_TLS")),
 ];
 
 /// Applies the build-time deployment identity, if this binary was built with one.
