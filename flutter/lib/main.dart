@@ -340,7 +340,11 @@ Future<void> _startServiceUnattended() async {
   if (!isAndroid) return;
   final rendezvous =
       (await bind.mainGetOption(key: 'custom-rendezvous-server')).trim();
-  final apiServer = (await bind.mainGetOption(key: 'api-server')).trim();
+  // The effective api server, not the raw option: a build with a compile-time
+  // baked deployment identity carries no 'api-server' option, so checking the
+  // option alone left an MDM-installed client sitting idle, never starting the
+  // service and so never enrolling -- the opposite of unattended.
+  final apiServer = (await bind.mainGetApiServer()).trim();
   if (rendezvous.isEmpty && apiServer.isEmpty) return;
 
   try {
@@ -357,10 +361,12 @@ Future<void> _enableStartOnBoot() async {
   if (already == 'Y') return;
 
   // Only for a client that knows which deployment it belongs to. An unlocked
-  // build is somebody's own copy and gets upstream's behaviour.
+  // build is somebody's own copy and gets upstream's behaviour. The effective
+  // api server is checked, not the raw option, so a compile-time baked identity
+  // counts as knowing its deployment.
   final rendezvous =
       (await bind.mainGetOption(key: 'custom-rendezvous-server')).trim();
-  final apiServer = (await bind.mainGetOption(key: 'api-server')).trim();
+  final apiServer = (await bind.mainGetApiServer()).trim();
   if (rendezvous.isEmpty && apiServer.isEmpty) return;
 
   try {
