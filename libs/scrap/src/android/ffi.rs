@@ -483,6 +483,25 @@ fn try_init_rustls_platform_verifier(env: &mut JNIEnv, context_jobject: *mut c_v
 // https://cjycode.com/flutter_rust_bridge/guides/how-to/ndk-init
 #[no_mangle]
 pub extern "C" fn JNI_OnLoad(vm: jni::JavaVM, res: *mut std::os::raw::c_void) -> jni::sys::jint {
+    // Initialise logging the instant librustdesk.so is loaded, before any FFI
+    // entry runs. This is the one place guaranteed to run in every process that
+    // loads the library -- the Flutter UI and the headless MainService alike --
+    // and running first means it wins the `log` crate's one-shot init, so a
+    // release build logs to logcat instead of flexi_logger's unreachable file.
+    // Without this a managed device, which is not debuggable and cannot be
+    // reached with run-as, produced no Rust logs at all: a heartbeat that never
+    // lands or a deployment TLS handshake that fails left nothing an operator
+    // could pull with `adb logcat -s ffi`.
+    let level = if cfg!(debug_assertions) {
+        log::LevelFilter::Debug
+    } else {
+        log::LevelFilter::Info
+    };
+    android_logger::init_once(
+        android_logger::Config::default()
+            .with_max_level(level)
+            .with_tag("ffi"),
+    );
     if let Ok(env) = vm.get_env() {
         let vm = vm.get_java_vm_pointer() as *mut std::os::raw::c_void;
         init_ndk_context(vm, res);
