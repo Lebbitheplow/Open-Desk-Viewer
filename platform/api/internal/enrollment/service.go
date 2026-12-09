@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/OpenDeskViewer/platform/api/internal/config"
@@ -489,39 +488,19 @@ func seedDefaultStrategy(ctx context.Context, q querier, deviceID uuid.UUID) err
 // Only on creation. A name set afterwards through the API is the customer's own
 // identifier for the device and is never regenerated.
 func (s *Service) deviceName(ctx context.Context, tx pgx.Tx, token *Token, req EnrollRequest) (string, error) {
-	if req.Serial == "" {
-		if req.Hostname != "" {
-			return req.Hostname, nil
-		}
-		return req.RustdeskID, nil
-	}
-
-	// The template names the customer and location, and the token carries their
-	// ids rather than their names. A missing location is ordinary: a token need
-	// not name one.
-	var customer string
-	var location *string
-	if err := tx.QueryRow(ctx, `
-		SELECT c.name, l.name
-		FROM customers c
-		LEFT JOIN locations l ON l.id = $2
-		WHERE c.id = $1
-	`, token.CustomerID, token.LocationID).Scan(&customer, &location); err != nil {
-		return "", fmt.Errorf("failed to read the customer for naming: %w", err)
-	}
-
-	locationName := ""
-	if location != nil {
-		locationName = *location
-	}
-	name := strings.TrimSpace(s.fleet.GenerateDeviceName(customer, locationName, &req.Serial))
-	if name == "" {
-		// A deployment that blanked DEVICE_NAME_TEMPLATE would otherwise insert
-		// an empty name into a NOT NULL column and produce a device nobody can
-		// see in a list sorted by name.
+	// The serial is the identifier a technician searches a device by and the one
+	// the customer's own asset systems already know it as, so it is the device's
+	// name outright -- not folded into a customer-and-location template, which
+	// only repeated information the device already sits under in the portal and
+	// made the searchable part harder to read. Hostname, then RustDesk id, are
+	// the fallbacks for a device that reports no serial.
+	if req.Serial != "" {
 		return req.Serial, nil
 	}
-	return name, nil
+	if req.Hostname != "" {
+		return req.Hostname, nil
+	}
+	return req.RustdeskID, nil
 }
 
 // nullable keeps an empty string from overwriting a column that already holds
