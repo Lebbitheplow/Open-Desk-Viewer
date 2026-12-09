@@ -23,10 +23,33 @@ export const oidcConfig: AuthProviderProps = {
 
   // Strip the code and state from the URL after the callback so a copied link
   // does not carry a single-use authorisation code.
-  onSigninCallback: () => {
-    window.history.replaceState({}, document.title, window.location.pathname);
+  // Land back where the sign-in started. RequireAuth puts the page's path into
+  // the sign-in state, and this restores it once Keycloak returns to /callback;
+  // without it every deep link -- a device page, or a registration link sent to
+  // a technician who is not signed in yet -- was dropped on the dashboard. The
+  // router is told with a popstate, because it does not see replaceState.
+  onSigninCallback: (user) => {
+    const state = user?.state as { returnTo?: unknown } | undefined;
+    window.history.replaceState({}, document.title, safeReturnPath(state?.returnTo));
+    window.dispatchEvent(new PopStateEvent('popstate'));
   },
 };
+
+/** The sign-in state RequireAuth sends, so the user comes back to this page. */
+export function returnHereState() {
+  return { returnTo: window.location.pathname + window.location.search };
+}
+
+/**
+ * Only a same-origin path is honoured, so the round trip through the identity
+ * provider cannot be turned into an open redirect.
+ */
+export function safeReturnPath(returnTo: unknown): string {
+  if (typeof returnTo !== 'string') return '/';
+  if (!returnTo.startsWith('/') || returnTo.startsWith('//') || returnTo.startsWith('/\\')) return '/';
+  if (returnTo === '/callback' || returnTo.startsWith('/callback?')) return '/';
+  return returnTo;
+}
 
 /** isConfigured reports whether an issuer was supplied at build time. */
 export const isConfigured = Boolean(import.meta.env.VITE_OIDC_ISSUER);

@@ -1,6 +1,7 @@
 import { useEffect, type ReactNode } from 'react';
 import { useAuth } from 'react-oidc-context';
 import { setTokenSource } from '../lib/api';
+import { returnHereState } from './config';
 
 /**
  * RequireAuth gates every page behind a Keycloak session and feeds the access
@@ -21,7 +22,7 @@ export function RequireAuth({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!auth.isLoading && !auth.isAuthenticated && !auth.activeNavigator && !auth.error) {
-      void auth.signinRedirect();
+      void auth.signinRedirect({ state: returnHereState() });
     }
   }, [auth]);
 
@@ -37,7 +38,7 @@ export function RequireAuth({ children }: { children: ReactNode }) {
         action={
           <button
             type="button"
-            onClick={() => void auth.signinRedirect()}
+            onClick={() => void auth.signinRedirect({ state: returnHereState() })}
             className="mt-4 rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500"
           >
             Try again

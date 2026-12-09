@@ -205,6 +205,24 @@ export interface EnrollmentToken {
   revoked_at?: string;
 }
 
+/**
+ * A device waiting to be registered by link. Everything describing the device
+ * is what the device said about itself, so it is shown to help the approver
+ * recognise it, not as proof of identity.
+ */
+export interface DeviceClaim {
+  id: string;
+  code: string;
+  status: 'pending' | 'approved' | 'denied' | 'consumed' | 'expired';
+  rustdesk_id: string;
+  hostname: string;
+  os: string;
+  serial: string;
+  client_ip: string;
+  expires_at: string;
+  created_at: string;
+}
+
 export interface DeviceQuery {
   q?: string;
   state?: string;
@@ -486,6 +504,24 @@ export class ApiClient {
 
   revokeEnrollmentToken = (id: string) =>
     this.request<{ success: boolean }>(`/enrollment-tokens/${id}`, { method: 'DELETE' });
+
+  // Registration by link --------------------------------------------------
+  getDeviceClaim = (code: string) =>
+    this.request<DeviceClaim>(`/device-claims/${encodeURIComponent(code)}`);
+
+  approveDeviceClaim = (
+    code: string,
+    body: { customer_id: string; location_id?: string; device_group_id?: string },
+  ) =>
+    this.request<DeviceClaim>(`/device-claims/${encodeURIComponent(code)}/approve`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+
+  denyDeviceClaim = (code: string) =>
+    this.request<DeviceClaim>(`/device-claims/${encodeURIComponent(code)}/deny`, {
+      method: 'POST',
+    });
 
   // Audit -----------------------------------------------------------------
   getAuditEvents = (

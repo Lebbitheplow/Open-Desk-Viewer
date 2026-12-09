@@ -369,6 +369,11 @@ fn device_auth_header() -> String {
 async fn enroll_device(heartbeat_url: &str) {
     let enrollment_token = enrollment_token();
     if enrollment_token.is_empty() {
+        // No token baked in or provisioned: register by link instead. Android
+        // only, because a desktop build pointed at the same server is usually a
+        // technician's own console, which must never ask to be enrolled.
+        #[cfg(target_os = "android")]
+        claim_device(heartbeat_url).await;
         return;
     }
 
@@ -407,6 +412,164 @@ async fn enroll_device(heartbeat_url: &str) {
         }
         Err(err) => {
             log::error!("device enrollment failed: {}", err);
+        }
+    }
+}
+
+// OpenDeskViewer: registration by link.
+//
+// A generic build carries the deployment's address and key but no enrollment
+// token, so one APK serves every customer. On first contact it asks the server
+// for a claim and keeps a short code and a link that the app shows on screen.
+// An administrator signs in to the portal, opens the link or types the code,
+// picks the customer, and approves. The next poll then hands back a single-use
+// enrollment token, which is stored where a provisioned token would be, and
+// enroll_device redeems it on the following heartbeat as if it had been baked
+// in. The code and link options are public by design: they are shown to the
+// person at the device and grant nothing until a signed-in admin approves.
+#[cfg(target_os = "android")]
+const CLAIM_CODE_OPTION: &str = "odv-claim-code";
+#[cfg(target_os = "android")]
+const CLAIM_URL_OPTION: &str = "odv-claim-url";
+#[cfg(target_os = "android")]
+const CLAIM_ID_OPTION: &str = "odv-claim-id";
+#[cfg(target_os = "android")]
+const CLAIM_SECRET_OPTION: &str = "odv-claim-secret";
+#[cfg(target_os = "android")]
+const CLAIM_EXPIRES_OPTION: &str = "odv-claim-expires";
+// After a refusal or a failure to reach the server, wait before asking again,
+// so a refused device does not mint a new code every heartbeat and an
+// unreachable server is not hammered against its sign-in rate limit.
+#[cfg(target_os = "android")]
+const CLAIM_RETRY_AFTER_OPTION: &str = "odv-claim-retry-after";
+
+#[cfg(target_os = "android")]
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(target_os = "android")]
+fn clear_claim() {
+    for key in [
+        CLAIM_ID_OPTION,
+        CLAIM_SECRET_OPTION,
+        CLAIM_CODE_OPTION,
+        CLAIM_URL_OPTION,
+        CLAIM_EXPIRES_OPTION,
+    ] {
+        Config::set_option(key.to_owned(), "".to_owned());
+    }
+}
+
+#[cfg(target_os = "android")]
+fn defer_claim(seconds: i64) {
+    Config::set_option(
+        CLAIM_RETRY_AFTER_OPTION.to_owned(),
+        (unix_now() + seconds).to_string(),
+    );
+}
+
+// One step of the claim: start one if there is none (or it has expired),
+// otherwise poll the one we have. Runs on the 3s heartbeat tick.
+#[cfg(target_os = "android")]
+async fn claim_device(heartbeat_url: &str) {
+    let now = unix_now();
+    let retry_after = Config::get_option(CLAIM_RETRY_AFTER_OPTION)
+        .parse::<i64>()
+        .unwrap_or(0);
+    if now < retry_after {
+        return;
+    }
+
+    let base = heartbeat_url.replace("/api/heartbeat", "/api/device-claims");
+    let id = Config::get_option(CLAIM_ID_OPTION);
+    let secret = Config::get_option(CLAIM_SECRET_OPTION);
+    let expires = Config::get_option(CLAIM_EXPIRES_OPTION)
+        .parse::<i64>()
+        .unwrap_or(0);
+
+    if id.is_empty() || secret.is_empty() || now >= expires {
+        clear_claim();
+        create_claim(&base, now).await;
+        return;
+    }
+
+    let poll_url = format!("{}/{}/poll", base, id);
+    let body = json!({ "secret": secret }).to_string();
+    match crate::post_request_with_status(poll_url, body, "").await {
+        Ok((200, text)) => {
+            let reply = serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
+            match reply["status"].as_str().unwrap_or_default() {
+                "pending" => {}
+                "approved" => {
+                    let token = reply["enrollment_token"].as_str().unwrap_or_default();
+                    clear_claim();
+                    if token.is_empty() {
+                        log::error!("registration approved but no enrollment token was returned");
+                        return;
+                    }
+                    // enroll_device redeems this on the next heartbeat, exactly
+                    // as it would a token baked in at build time.
+                    Config::set_option(ENROLLMENT_TOKEN_OPTION.to_owned(), token.to_owned());
+                    log::info!("registration approved; enrolling");
+                }
+                "denied" => {
+                    clear_claim();
+                    defer_claim(60);
+                    log::warn!("registration was refused by an administrator");
+                }
+                // expired or consumed: start a fresh claim on the next tick.
+                _ => clear_claim(),
+            }
+        }
+        // The server does not know this claim (or this secret): start over.
+        Ok((404, _)) => clear_claim(),
+        Ok((status, _)) => log::warn!("registration poll answered {}", status),
+        Err(err) => log::debug!("registration poll failed: {}", err),
+    }
+}
+
+#[cfg(target_os = "android")]
+async fn create_claim(base: &str, now: i64) {
+    let sysinfo = crate::get_sysinfo();
+    let body = json!({
+        "id": Config::get_id(),
+        "hostname": sysinfo["hostname"].as_str().unwrap_or_default(),
+        "os": sysinfo["os"].as_str().unwrap_or_default(),
+        "serial": Config::get_option(SERIAL_OPTION),
+    });
+    match crate::post_request_with_status(base.to_owned(), body.to_string(), "").await {
+        Ok((201, text)) => {
+            let reply = serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
+            let field = |name: &str| reply[name].as_str().unwrap_or_default().to_owned();
+            let (id, secret, code, url) = (field("id"), field("poll_secret"), field("code"), field("url"));
+            let expires_in = reply["expires_in"].as_i64().unwrap_or(0);
+            if id.is_empty() || secret.is_empty() || code.is_empty() || expires_in <= 0 {
+                log::error!("registration request returned an incomplete claim");
+                defer_claim(30);
+                return;
+            }
+            Config::set_option(CLAIM_ID_OPTION.to_owned(), id);
+            Config::set_option(CLAIM_SECRET_OPTION.to_owned(), secret);
+            Config::set_option(CLAIM_URL_OPTION.to_owned(), url.clone());
+            Config::set_option(
+                CLAIM_EXPIRES_OPTION.to_owned(),
+                (now + expires_in).to_string(),
+            );
+            // Written last: the UI shows the card as soon as the code exists.
+            Config::set_option(CLAIM_CODE_OPTION.to_owned(), code.clone());
+            log::info!("registration code {} at {}", code, url);
+        }
+        Ok((status, _)) => {
+            log::warn!("registration request answered {}", status);
+            defer_claim(if status == 429 { 60 } else { 30 });
+        }
+        Err(err) => {
+            log::debug!("registration request failed: {}", err);
+            defer_claim(30);
         }
     }
 }

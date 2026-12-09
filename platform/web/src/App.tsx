@@ -16,6 +16,7 @@ import DeviceGroups from './pages/DeviceGroups';
 import SupportGroups from './pages/SupportGroups';
 import Users from './pages/Users';
 import EnrollmentTokens from './pages/EnrollmentTokens';
+import ClaimDevice from './pages/ClaimDevice';
 import AuditLog from './pages/AuditLog';
 import Settings from './pages/Settings';
 
@@ -46,9 +47,16 @@ export function AppRoutes() {
         <Route path="/support-groups" element={<SupportGroups />} />
         <Route path="/users" element={<Users />} />
         <Route path="/enrollment-tokens" element={<EnrollmentTokens />} />
+        <Route path="/claim" element={<ClaimDevice />} />
+        <Route path="/claim/:code" element={<ClaimDevice />} />
         <Route path="/audit" element={<AuditLog />} />
         <Route path="/settings" element={<Settings />} />
       </Route>
+      {/* The identity provider returns here, and the user is loaded a moment
+          before onSigninCallback moves the URL to where sign-in started. Left
+          to the catch-all, that moment redirected to "/" after the move and
+          every deep link landed on the dashboard. */}
+      <Route path="/callback" element={<p className="p-8 text-sm text-gray-500">Signing in...</p>} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );

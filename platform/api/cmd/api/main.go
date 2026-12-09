@@ -272,6 +272,15 @@ func main() {
 	// not throughput that has to be allowed.
 	signIn.HandleFunc("/api/enroll", enrollmentHandler.HandleEnroll)
 
+	// Registration by link. A device with no enrollment token asks for a claim
+	// (sign-in limit: it is the start of a credential's path) and then polls it
+	// on its heartbeat until an administrator decides (telemetry limit: a device
+	// polls every few seconds and a site can share one address). Neither grants
+	// anything on its own; approval happens below, behind a signed-in session.
+	claimHandler := rustdeskapi.NewClaimHandler(enrollmentService, accessResolver, auditService, cfg.PublicHost)
+	signIn.HandleFunc("/api/device-claims", claimHandler.HandleCreate)
+	telemetry.HandleFunc("/api/device-claims/{id}/poll", claimHandler.HandlePoll)
+
 	// Health: the compose healthcheck gates every other service on these.
 	// /healthz also publishes the count of dropped audit events, which is the
 	// only way that number leaves the process.
@@ -330,6 +339,11 @@ func main() {
 	protected.HandleFunc("/api/enrollment-tokens/{id}", enrollmentHandler.HandleEnrollmentToken)
 	protected.HandleFunc("/api/v1/enrollment-tokens", enrollmentHandler.HandleEnrollmentTokens)
 	protected.HandleFunc("/api/v1/enrollment-tokens/{id}", enrollmentHandler.HandleEnrollmentToken)
+
+	// The approver's side of registration by link.
+	protected.HandleFunc("/api/v1/device-claims/{code}", claimHandler.HandleGet)
+	protected.HandleFunc("/api/v1/device-claims/{code}/approve", claimHandler.HandleDecide(true))
+	protected.HandleFunc("/api/v1/device-claims/{code}/deny", claimHandler.HandleDecide(false))
 
 	addr := fmt.Sprintf("%s:%d", cfg.APIHost, cfg.APIPort)
 	server := &http.Server{

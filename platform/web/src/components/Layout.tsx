@@ -10,6 +10,7 @@ const navigation = [
   { to: '/device-groups', label: 'Device groups' },
   { to: '/support-groups', label: 'Support groups' },
   { to: '/users', label: 'Users' },
+  { to: '/claim', label: 'Register device' },
   { to: '/enrollment-tokens', label: 'Enrollment' },
   { to: '/audit', label: 'Audit log' },
   { to: '/settings', label: 'Settings' },
