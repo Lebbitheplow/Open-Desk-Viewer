@@ -237,6 +237,9 @@ func (h *Handler) HandleCreateNotificationTarget(w http.ResponseWriter, r *http.
 	if req.EventTypes == nil {
 		req.EventTypes = []string{}
 	}
+	if !validEventTypes(w, req.EventTypes) {
+		return
+	}
 
 	enabled := true
 	if req.Enabled != nil {

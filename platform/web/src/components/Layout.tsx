@@ -1,17 +1,27 @@
-import { NavLink, Outlet, useLocation } from 'react-router-dom';
+import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import { useAuth } from 'react-oidc-context';
 
+import type { Me } from '../lib/api';
+import { useMe } from '../lib/useMe';
 import { ErrorBoundary } from './ErrorBoundary';
 
-const navigation = [
+const navigation: {
+  to: string;
+  label: string;
+  end?: boolean;
+  needs?: keyof Me['permissions'];
+}[] = [
   { to: '/', label: 'Dashboard', end: true },
   { to: '/devices', label: 'Devices' },
-  { to: '/customers', label: 'Customers' },
-  { to: '/device-groups', label: 'Device groups' },
-  { to: '/support-groups', label: 'Support groups' },
-  { to: '/users', label: 'Users' },
+  { to: '/sessions', label: 'Live sessions' },
+  { to: '/customers', label: 'Customers', needs: 'view_fleet' },
+  { to: '/device-groups', label: 'Device groups', needs: 'view_fleet' },
+  { to: '/support-groups', label: 'Support groups', needs: 'view_fleet' },
+  { to: '/users', label: 'Users', needs: 'view_fleet' },
   { to: '/claim', label: 'Register device' },
-  { to: '/enrollment-tokens', label: 'Enrollment' },
+  { to: '/enrollment-tokens', label: 'Enrollment', needs: 'administer' },
+  { to: '/alerts', label: 'Alerts', needs: 'view_fleet' },
+  { to: '/reports', label: 'Reports', needs: 'view_fleet' },
   { to: '/audit', label: 'Audit log' },
   { to: '/settings', label: 'Settings' },
 ];
@@ -20,6 +30,7 @@ export function Layout() {
   const auth = useAuth();
   const location = useLocation();
   const profile = auth.user?.profile;
+  const { can } = useMe();
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -27,7 +38,9 @@ export function Layout() {
         <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-3 sm:px-6 lg:px-8">
           <span className="text-lg font-semibold text-indigo-600">OpenDeskViewer</span>
           <div className="flex items-center gap-4">
-            <span className="text-sm text-gray-600">{profile?.email ?? profile?.name}</span>
+            <Link to="/account" className="text-sm text-gray-600 hover:text-indigo-600 hover:underline">
+              {profile?.email ?? profile?.name ?? 'Your account'}
+            </Link>
             <button
               type="button"
               onClick={() => void auth.signoutRedirect()}
@@ -39,7 +52,7 @@ export function Layout() {
         </div>
         <nav className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <ul className="flex gap-1 overflow-x-auto">
-            {navigation.map((item) => (
+            {navigation.filter((item) => !item.needs || can(item.needs)).map((item) => (
               <li key={item.to}>
                 <NavLink
                   to={item.to}

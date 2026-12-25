@@ -1,7 +1,9 @@
+import { useEffect } from 'react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import type { AuthContextProps } from 'react-oidc-context';
 
+import { apiClient } from '../lib/api';
 import { RequireAuth } from './RequireAuth';
 
 const signinRedirect = vi.fn().mockResolvedValue(undefined);
@@ -55,6 +57,29 @@ describe('RequireAuth', () => {
 
     expect(screen.getByText('fleet console')).toBeInTheDocument();
     expect(signinRedirect).not.toHaveBeenCalled();
+  });
+
+  it('has the token ready for the first request a page makes', async () => {
+    authState = auth({
+      isAuthenticated: true,
+      user: { access_token: 'first-token' } as AuthContextProps['user'],
+    });
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}'));
+    function Page() {
+      useEffect(() => void apiClient.getMe(), []);
+      return null;
+    }
+
+    render(
+      <RequireAuth>
+        <Page />
+      </RequireAuth>,
+    );
+
+    await waitFor(() => expect(fetch).toHaveBeenCalled());
+    const headers = fetch.mock.calls[0][1]?.headers as Headers;
+    expect(headers.get('Authorization')).toBe('Bearer first-token');
+    fetch.mockRestore();
   });
 
   it('does not loop on redirect while the provider is still loading', () => {

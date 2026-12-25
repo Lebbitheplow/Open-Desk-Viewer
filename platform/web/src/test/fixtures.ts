@@ -1,4 +1,6 @@
 import type {
+  AccountStatus,
+  ApiKey,
   AuditEvent,
   Customer,
   Dashboard,
@@ -7,7 +9,11 @@ import type {
   DeviceGroup,
   DevicePassword,
   EnrollmentToken,
+  LiveSession,
+  Me,
+  NotificationTarget,
   Paginated,
+  Readiness,
   Session,
   Settings,
   SupportGroup,
@@ -40,6 +46,20 @@ export const device: Device = {
   updated_at: '2026-08-12T09:00:00Z',
 };
 
+export const apiKey: ApiKey = {
+  id: '99999999-9999-9999-9999-999999999999',
+  name: 'Inventory sync',
+  prefix: 'odv_key_ab12',
+  can_write: true,
+  created_by: 'Admin',
+  created_at: '2026-08-01T09:00:00Z',
+  expires_at: null,
+  last_used_at: '2026-08-12T09:00:00Z',
+  last_used_ip: '203.0.113.7',
+  revoked_at: null,
+  working: true,
+};
+
 export const discoveredDevice: Device = {
   ...device,
   id: '11111111-1111-1111-1111-111111111112',
@@ -70,6 +90,7 @@ export const dashboard: Dashboard = {
     stale_devices: 4,
     offline_devices: 6,
     online_now: 29,
+    setup_incomplete: 0,
     total_customers: 7,
     total_technicians: 5,
     connections_24h: 18,
@@ -185,8 +206,76 @@ export const settings: Settings = {
   device_stale_after_seconds: 300,
   device_offline_after_seconds: 600,
   editable: false,
+  client_download_url: '',
+  statistics: false,
+  notification_events: ['device.offline', 'device.stale', 'device.online', 'device.not_ready'],
   // The four roles migration 000001 seeds, spelled the way the database
   // spells them. "Support Manager", not "Manager".
   roles: ['Administrator', 'Support Manager', 'Technician', 'Read Only'],
   caller_roles: ['Administrator'],
+};
+
+export const administrator: Me = {
+  id: 1,
+  email: 'admin@example.com',
+  display_name: 'Admin One',
+  roles: ['Administrator'],
+  permissions: { administer: true, manage_administrators: true, view_fleet: true, connect: true },
+};
+
+export const technician: Me = {
+  id: 2,
+  email: 'tech1@example.com',
+  display_name: 'Tech One',
+  roles: ['Technician'],
+  permissions: { administer: false, manage_administrators: false, view_fleet: false, connect: true },
+};
+
+export const account: AccountStatus = {
+  enabled: true,
+  mfa_enabled: true,
+  mfa_pending: false,
+  password_change_pending: false,
+  locked_out: false,
+};
+
+export const liveSession: LiveSession = {
+  id: '99999999-9999-9999-9999-999999999999',
+  device_id: device.id,
+  device_name: device.name,
+  customer_name: 'Acme',
+  user_id: 2,
+  user_name: 'Tech One',
+  user_email: 'tech1@example.com',
+  view_only: false,
+  started_at: '2026-08-12T08:30:00Z',
+  connected_from: '203.0.113.7',
+  ending: false,
+};
+
+export const readiness: Readiness = {
+  ready: true,
+  missing: [],
+  notifications: true,
+  projection: true,
+  locked: false,
+  capture_mode: '',
+  manufacturer: 'samsung',
+  model: 'SM-G986U',
+  os_version: '13',
+  changed_at: '2026-08-12T09:00:00Z',
+};
+
+export const notificationTarget: NotificationTarget = {
+  id: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+  name: 'Operations',
+  url: 'https://hooks.example.com/odv',
+  has_secret: true,
+  event_types: [],
+  enabled: true,
+  last_success_at: '2026-08-12T09:00:00Z',
+  last_failure_at: null,
+  last_failure_reason: null,
+  consecutive_failures: 0,
+  created_at: '2026-08-01T09:00:00Z',
 };

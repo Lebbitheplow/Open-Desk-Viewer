@@ -12,7 +12,7 @@ OpenDeskViewer is a community-driven, self-hosted alternative to TeamViewer for 
 - Comprehensive audit trails
 - Web portal for device management
 
-**Important:** OpenDeskViewer does NOT fork RustDesk core components. The RustDesk client (`hbbs`, `hbbr`) remains unmodified. We add a Go API server that speaks the RustDesk Pro API protocol, enabling the unmodified RustDesk client to work as both the technician console and managed-device agent.
+**Important:** the RustDesk servers (`hbbs`, `hbbr`) are unmodified. We add a Go API server that speaks the RustDesk Pro API protocol. Technicians work in the portal, which opens a device in the browser, and can also use the RustDesk client. The managed-device agent is the client in this repository, which enrols with the platform and reports to it; an unmodified client cannot enrol.
 
 ## Architecture
 
@@ -66,9 +66,17 @@ docker compose up -d
 
 # 5. Generate RustDesk public key
 # Wait for hbbs to start, then:
-docker compose exec hbbs cat /data/id_ed25519.pub
+docker compose logs hbbs | grep Key
 
 # Copy the public key and update RUSTDESK_PUBLIC_KEY in .env
+#
+# Upgrading from a compose file that mounted hbbs_data at /data: the key lived in
+# the container, not the volume. Copy it out before recreating hbbs, or every
+# enrolled device will be left trusting a key that no longer exists:
+#   docker compose cp hbbs:/root/id_ed25519 . && docker compose cp hbbs:/root/id_ed25519.pub .
+#   docker compose up -d hbbs
+#   docker compose cp id_ed25519 hbbs:/root/ && docker compose cp id_ed25519.pub hbbs:/root/
+#   docker compose restart hbbs hbbr && rm id_ed25519 id_ed25519.pub
 # Restart the API:
 docker compose up -d --force-recreate api
 
@@ -101,6 +109,7 @@ platform/
 ├── .env.example        # Environment variable template
 ├── docker-compose.yml  # Service definitions
 ├── Caddyfile           # Reverse proxy configuration
+├── grafana/            # Optional statistics dashboards
 ├── keycloak/
 │   └── realm-opendeskviewer.json  # Keycloak realm configuration
 ├── migrations/
@@ -154,7 +163,9 @@ deliberate: every one of them fails in a way that is much harder to diagnose lat
 **RustDesk:**
 - `RENDEZVOUS_PORT`: RustDesk rendezvous port (default: 21116)
 - `RELAY_PORT`: RustDesk relay port (default: 21117)
-- `RUSTDESK_PUBLIC_KEY`: Generated from hbbs (see above)
+- `RUSTDESK_PUBLIC_KEY`: Generated from hbbs (see above). The browser view refuses to start without
+  it, because it is what proves a device is the one it claims to be
+- `CLIENT_DOWNLOAD_URL`: optional. Where people get the app, shown beside the registration steps
 
 ### Keycloak Setup
 
@@ -242,6 +253,9 @@ Full specification in `api/openapi.yaml`. Key endpoints:
 - `GET /api/ab/settings`: Get address book settings
 - `POST /api/heartbeat`: Device heartbeat
 - `POST /api/sysinfo`: Device system info
+- `POST /api/audit/conn`, `/api/audit/file`, `/api/audit/alarm`: what happened on a device,
+  reported by the device under its own credential. This is how a session made with the RustDesk
+  client gets into the history
 - `GET /api/device-group/accessible`: Get accessible device groups
 
 ### API v1 (`/api/v1/*`)
@@ -255,7 +269,11 @@ verbs. Every one is scoped through `access.Resolver`, the same resolver `/api/pe
 
 **Reaching a device.**
 
-- `POST /api/v1/devices/{id}/disconnect`: end live sessions, delivered at the next heartbeat
+- `POST /api/v1/devices/{id}/viewer-sessions`: open the device in a browser. Returns a single-use
+  ticket; the password never reaches the page
+- `GET /api/v1/viewer-sessions`: who is connected now, in a browser or with the RustDesk client
+- `POST /api/v1/devices/{id}/disconnect`: end live sessions. Browser sessions end within seconds,
+  the rest at the device's next heartbeat
 - `GET`/`PUT /api/v1/devices/{id}/strategy`: read and push client configuration
 - `GET /api/v1/devices/{id}/password`: the platform-managed connection password. A technician with
   access; audited on every read
@@ -267,7 +285,8 @@ verbs. Every one is scoped through `access.Resolver`, the same resolver `/api/pe
 - `GET /api/v1/devices/{id}/connectivity`: this device's up/down history
 - `GET /api/v1/monitoring/events`: the same fleet-wide, filterable by state and time
 - `GET`/`POST`/`DELETE /api/v1/notification-targets`: webhooks the platform posts events to.
-  https only, optionally HMAC-SHA256 signed as `X-ODV-Signature`
+  https only, optionally HMAC-SHA256 signed as `X-ODV-Signature`. One of the events is a device
+  losing a permission it needs for unattended access
 - `GET /api/v1/notification-deliveries`: the outbox, including deliveries that were abandoned
 
 **Reporting.** `GET /api/v1/reports/{report}` with `?format=csv` or JSON:
@@ -277,6 +296,64 @@ verbs. Every one is scoped through `access.Resolver`, the same resolver `/api/pe
 - `access-review`: who *can* reach what, derived from the same chain the API enforces
 
 **Audit.** `GET /api/v1/audit/events` and `/api/v1/audit/sessions`.
+
+### Using the API from a script
+
+An administrator creates a key under **Settings, API keys**. It is shown once and sent as a bearer
+token. A key acts for the administrator who made it, and can never do more than they can at that
+moment: disabling, demoting or deleting them stops it. Create keys from an account that will stay.
+
+```bash
+API=https://odv.example.com/api/v1
+AUTH="Authorization: Bearer odv_key_..."
+
+# Find a device by serial (or ?rustdesk_id=, or ?q= for anything known about it or its customer)
+curl -H "$AUTH" "$API/devices?serial=R5CX00EXAMPLE"
+
+# Rename up to 500 devices in one call. Name each by serial_number, rustdesk_id or id.
+curl -H "$AUTH" -X PATCH "$API/devices" -d '{"devices":[
+  {"serial_number": "R5CX00EXAMPLE", "name": "Front desk phone"},
+  {"rustdesk_id": "123 456 789", "name": "Till 2", "state": "DISABLED"}]}'
+
+# Everything, as a spreadsheet
+curl -H "$AUTH" "$API/reports/device-inventory?format=csv"
+```
+
+The bulk call answers 200 with a result per entry, so check `failed` rather than the status. A name
+given here is kept: neither the device's own reports nor enrolling it again changes it.
+
+Keys can also read and change customers, locations and device groups, claim and reassign devices,
+end sessions, issue enrollment tokens, and read session history, the audit log and connectivity. A
+read-only key can only read. No key can manage people, support groups, webhooks or other keys, open
+a device, read its password, push settings to it, or delete a device or customer; those routes
+answer 403. Which routes accept keys is the `Keys` field in `internal/apiv1/apiv1.go`. Every change
+is in the audit log under the administrator, with the key's name.
+
+### Statistics
+
+Optional Grafana dashboards, opened with **Open statistics** on the Reports page: devices online
+over time, time online by customer, which devices drop out most, app versions, sessions per day, and
+time spent by technician and customer. To switch them on, set both in `.env` and start the stack:
+
+```bash
+COMPOSE_PROFILES=statistics
+GRAFANA_DB_PASSWORD=<openssl rand -hex 32>
+```
+
+There is no Grafana password. The portal lets a browser in, and Caddy asks the API about every
+request, so access follows the portal account immediately. Administrators may also build dashboards
+of their own; Support Managers and Read Only users may look; technicians have no access, because the
+figures cover every customer.
+
+Whoever can open a dashboard can also send its database connection their own SQL. That connection is
+the `odv_grafana` role, which can read the four views in the `stats` schema (migration `000017`) and
+nothing else. Think of those views as published to everybody who can open the dashboards before
+adding a column to one. If the schema owner has no `CREATEROLE`, the migration says so and the role
+has to be created by hand.
+
+An external database needs its address in `grafana/provisioning/datasources/odv.yaml`, with
+`sslmode: require`, and Grafana needs a network that reaches it: the one it has goes nowhere but the
+bundled database.
 
 ## Database Schema
 
@@ -348,7 +425,9 @@ to understand.
   id and its connection password can reach it without this platform's consent,
   and the platform will not know until the client files its audit record.
   Authorization here is enforced at the device and credential layer, not at the
-  relay.
+  relay. Sessions opened in the browser are the exception: the API makes that
+  connection itself, checks access every few seconds while it is open, and ends
+  it when access is withdrawn.
 - **Revocation is not instant.** Removing a technician's access, or ending a
   live session from the portal, is delivered on the device's next heartbeat.
   The client polls every 15 seconds, and it acknowledges nothing, so a
@@ -425,25 +504,37 @@ with a real expiry.
 **Desktop and lab:** `--enrollment-token=<token>` at first run, or `rustdesk --option
 enrollment-token <token>`, which is what the portal's generated deploy script emits.
 
-### 2. Permissions the image must grant
+**By hand:** install the app and open it. It shows a link and a code; an administrator signs in at
+that link, or enters the code under *Register device*, and chooses the customer. No token is typed.
 
-None of these can be obtained from a customer who is not involved, and all of them are special
-access rather than runtime dialogs. Grant them through the MDM policy or bake them into the system
-image:
+### 2. Permissions the device must have
+
+All of these are special access rather than ordinary permissions. Grant them through the MDM policy,
+bake them into the system image, or tap through *Set up this device*, the list the app opens on
+until everything on it is allowed. The app asks for nothing on its own, and never during or after a
+remote session.
 
 | Grant | Needed for | Without it |
 |---|---|---|
+| Accessibility service (`InputService`) enabled | seeing the screen with nobody at the device, and **input control** | There is no picture unless somebody at the device accepts Android's prompt, and no control |
 | `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | starting on boot, staying alive | `BootReceiver` refuses to start and logs a warning naming both grants |
 | `SYSTEM_ALERT_WINDOW` | same | as above |
-| Accessibility service (`InputService`) enabled | remote **input control** | The technician sees the screen and cannot touch it |
-| MediaProjection pre-granted, which needs the app installed as a **privileged/system app** or as a **device owner** | remote **screen capture** | The device enrols, reports in and is manageable; capture is unavailable, and the service logs that at warn on every boot |
+| Notifications | showing the person at the device that somebody is connected | Everything works, but they are not told |
 
-**The MediaProjection point is the one to settle before the image is cut.** On stock Android there
-is no way to obtain a capture token without a consent dialog, and this client deliberately does not
-raise one on a boot start: nobody is there to answer it, and putting a system dialog in front of
-the customer on every reboot is the opposite of what the deployment promises. So screen capture is
-a property of the image. The two workable answers are a firmware preinstall as a privileged app,
-or device-owner provisioning through the MDM. Pick one and record it here.
+An app installed from a file on Android 13 or later cannot be given accessibility until *Allow
+restricted settings* is chosen on its app info page. The setup list says so when it applies. An app
+installed by an MDM or a store is not affected.
+
+**Screen capture needs no grant of its own.** Android asks for consent every time a screen recording
+starts. With accessibility enabled, the app accepts the prompt it raised itself, within seconds of
+raising it and never one raised by another app. While the device is locked it does not ask at all:
+the technician gets screenshots at a few frames a second, and the full-rate picture replaces them
+once the device is unlocked. A device with a PIN has to be
+unlocked with it, so a technician working on one alone needs to know it. Installing the app as a privileged system app avoids the prompt altogether.
+
+**The portal shows which devices are ready.** Each device reports these grants with its heartbeat.
+The device page lists what is missing, and the device list can be filtered to devices whose setup is
+incomplete.
 
 ### 3. Start on boot
 

@@ -1,8 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
 import { apiClient } from '../lib/api';
+import { ApiKeys } from '../components/ApiKeys';
+import { useMe } from '../lib/useMe';
 import { Card, ErrorNotice, PageHeader, Spinner } from '../components/ui';
 
 export default function Settings() {
+  const { can } = useMe();
   const { data, isLoading, error } = useQuery({
     queryKey: ['settings'],
     queryFn: () => apiClient.getSettings(),
@@ -69,6 +72,8 @@ export default function Settings() {
           and a reload path, which is deliberately out of scope for 1.0.
         </p>
       )}
+
+      {can('view_fleet') && <ApiKeys />}
     </>
   );
 }

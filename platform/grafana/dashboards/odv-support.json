@@ -1,0 +1,850 @@
+{
+  "uid": "odv-support",
+  "title": "Support activity",
+  "description": "How much support was given, to whom and by whom.",
+  "tags": [
+    "opendeskviewer"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 41,
+  "version": 1,
+  "editable": false,
+  "graphTooltip": 1,
+  "refresh": "5m",
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "annotations": {
+    "list": []
+  },
+  "links": [
+    {
+      "type": "link",
+      "title": "Portal",
+      "url": "/reports",
+      "icon": "external link",
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "Fleet health",
+      "url": "/grafana/d/odv-fleet",
+      "icon": "dashboard",
+      "targetBlank": false,
+      "keepTime": true
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "customer",
+        "label": "Customer",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "odv"
+        },
+        "query": "SELECT customer FROM stats.devices UNION SELECT 'No customer' ORDER BY 1",
+        "definition": "SELECT customer FROM stats.devices UNION SELECT 'No customer' ORDER BY 1",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "sort": 0
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Sessions",
+      "description": "Remote sessions that opened in the chosen period.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "odv"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "odv"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT count(*) AS n FROM stats.sessions WHERE $__timeFilter(started_at) AND customer IN ($customer) AND status <> 'FAILED'"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "0",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "value",
+        "text": {
+          "valueSize": 44
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Time connected",
+      "description": "All sessions added together.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "odv"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "odv"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT round(COALESCE(sum(duration_seconds), 0) / 3600.0, 1) AS h FROM stats.sessions WHERE $__timeFilter(started_at) AND customer IN ($customer) AND status <> 'FAILED'"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "0",
+          "unit": "suffix: h",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "value",
+        "text": {
+          "valueSize": 44
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Typical session",
+      "description": "The median: half were shorter, half longer.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "odv"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "odv"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_seconds) AS s FROM stats.sessions WHERE $__timeFilter(started_at) AND customer IN ($customer) AND status <> 'FAILED' AND ended_at IS NOT NULL"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "0",
+          "unit": "dtdurations",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "value",
+        "text": {
+          "valueSize": 44
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Did not connect",
+      "description": "Browser sessions that failed to open.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "odv"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "odv"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT count(*) AS n FROM stats.sessions WHERE $__timeFilter(started_at) AND customer IN ($customer) AND status = 'FAILED'"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "0",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              },
+              {
+                "color": "#dc3c3d",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "value",
+        "text": {
+          "valueSize": 44
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Sessions per day",
+      "description": "By what the session was opened with.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "odv"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "odv"
+          },
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT day AS \"time\", count(s.id) FILTER (WHERE opened_with = 'Browser') AS \"Browser\", count(s.id) FILTER (WHERE opened_with = 'RustDesk app') AS \"RustDesk app\" FROM generate_series(date_trunc('day', $__timeFrom()::timestamptz, '$__timezone'), LEAST($__timeTo()::timestamptz, now()), interval '1 day', '$__timezone') day LEFT JOIN stats.sessions s ON s.started_at >= day AND s.started_at < date_add(day, interval '1 day', '$__timezone') AND s.status <> 'FAILED' AND s.customer IN ($customer) GROUP BY day ORDER BY day"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#257de0"
+          },
+          "noValue": "Nothing yet",
+          "min": 0,
+          "decimals": 0,
+          "custom": {
+            "drawStyle": "bars",
+            "barWidthFactor": 0.7,
+            "barAlignment": 1,
+            "fillOpacity": 100,
+            "lineWidth": 0,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "axisSoftMin": 0
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Browser"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#257de0"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "RustDesk app"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#f47230"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "bargauge",
+      "title": "Time connected, by technician",
+      "description": "The RustDesk app does not say who was using it, so those sessions are one bar.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "odv"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "odv"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT technician, round(sum(duration_seconds) / 3600.0, 1) AS hours FROM stats.sessions WHERE $__timeFilter(started_at) AND customer IN ($customer) AND status <> 'FAILED' GROUP BY 1 ORDER BY 2 DESC LIMIT 12"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#257de0"
+          },
+          "noValue": "Nothing yet",
+          "unit": "suffix: h",
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#257de0",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "valueMode": "text",
+        "namePlacement": "top",
+        "showUnfilled": false,
+        "sizing": "manual",
+        "minVizHeight": 40,
+        "minVizWidth": 8,
+        "maxVizHeight": 40,
+        "text": {
+          "titleSize": 13,
+          "valueSize": 13
+        },
+        "legend": {
+          "showLegend": false,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "reduceOptions": {
+          "calcs": [],
+          "fields": "",
+          "values": true,
+          "limit": 25
+        }
+      }
+    },
+    {
+      "id": 7,
+      "type": "bargauge",
+      "title": "Time connected, by customer",
+      "description": "In the chosen period.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "odv"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 12,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "odv"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT customer, round(sum(duration_seconds) / 3600.0, 1) AS hours FROM stats.sessions WHERE $__timeFilter(started_at) AND customer IN ($customer) AND status <> 'FAILED' GROUP BY 1 ORDER BY 2 DESC LIMIT 12"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#257de0"
+          },
+          "noValue": "Nothing yet",
+          "unit": "suffix: h",
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#257de0",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "valueMode": "text",
+        "namePlacement": "top",
+        "showUnfilled": false,
+        "sizing": "manual",
+        "minVizHeight": 40,
+        "minVizWidth": 8,
+        "maxVizHeight": 40,
+        "text": {
+          "titleSize": 13,
+          "valueSize": 13
+        },
+        "legend": {
+          "showLegend": false,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "reduceOptions": {
+          "calcs": [],
+          "fields": "",
+          "values": true,
+          "limit": 25
+        }
+      }
+    },
+    {
+      "id": 8,
+      "type": "barchart",
+      "title": "When sessions start",
+      "description": "Hour of the day, over the chosen period.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "odv"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "odv"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT to_char(make_time(h, 0, 0), 'HH24') AS hour, count(s.at) AS sessions FROM generate_series(0, 23) h LEFT JOIN (SELECT started_at AT TIME ZONE '$__timezone' AS at FROM stats.sessions WHERE $__timeFilter(started_at) AND customer IN ($customer) AND status <> 'FAILED') s ON EXTRACT(HOUR FROM s.at) = h GROUP BY h ORDER BY h"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#257de0"
+          },
+          "noValue": "Nothing yet",
+          "custom": {
+            "fillOpacity": 100,
+            "lineWidth": 0,
+            "axisBorderShow": false,
+            "axisSoftMin": 0
+          },
+          "min": 0,
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "vertical",
+        "barWidth": 0.62,
+        "barRadius": 0.15,
+        "showValue": "never",
+        "legend": {
+          "showLegend": false,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "single"
+        },
+        "stacking": "none"
+      }
+    },
+    {
+      "id": 9,
+      "type": "table",
+      "title": "Devices that need the most help",
+      "description": "In the chosen period.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "odv"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 21,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "odv"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT device AS \"Device\", customer AS \"Customer\", count(*) AS \"Sessions\", sum(duration_seconds) AS \"Time connected\", max(started_at) AS \"Last session\" FROM stats.sessions WHERE $__timeFilter(started_at) AND customer IN ($customer) AND status <> 'FAILED' GROUP BY 1, 2 ORDER BY 3 DESC, 4 DESC LIMIT 25"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "noValue": "Nothing yet",
+          "custom": {
+            "filterable": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Time connected"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dtdurations"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Sessions"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 90
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Last session"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeFromNow"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Refused attempts to reach a device",
+      "description": "Wrong passwords and blocked addresses, as reported by the devices. The audit log has the details.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "odv"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 30,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "odv"
+          },
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT day AS \"time\", count(e.created_at) AS \"Refused attempts\" FROM generate_series(date_trunc('day', $__timeFrom()::timestamptz, '$__timezone'), LEAST($__timeTo()::timestamptz, now()), interval '1 day', '$__timezone') day LEFT JOIN stats.events e ON e.created_at >= day AND e.created_at < date_add(day, interval '1 day', '$__timezone') AND e.event_type = 'device.security_alarm' AND e.customer IN ($customer) GROUP BY day ORDER BY day"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#257de0"
+          },
+          "noValue": "Nothing yet",
+          "min": 0,
+          "decimals": 0,
+          "custom": {
+            "drawStyle": "bars",
+            "barWidthFactor": 0.7,
+            "barAlignment": 1,
+            "fillOpacity": 100,
+            "lineWidth": 0,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "axisSoftMin": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": false,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 11,
+      "type": "table",
+      "title": "What was changed",
+      "description": "Everything the audit log recorded in the chosen period.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "odv"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 30,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "odv"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT event_type AS \"Event\", count(*) AS \"Times\", max(created_at) AS \"Last\" FROM stats.events WHERE $__timeFilter(created_at) AND customer IN ($customer) GROUP BY 1 ORDER BY 2 DESC LIMIT 50"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "noValue": "Nothing yet",
+          "custom": {
+            "filterable": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Times"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 90
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Last"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeFromNow"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      }
+    }
+  ]
+}

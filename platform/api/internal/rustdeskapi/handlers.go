@@ -123,11 +123,14 @@ type heartbeatRequest struct {
 	// "invalid JSON body" and every device stayed enrolled but never live: no
 	// liveness, no connectivity, and no managed password, because that is
 	// issued on the first heartbeat that succeeds.
-	Ver             int64 `json:"ver"`
+	Ver             int64  `json:"ver"`
 	Conns           []int  `json:"conns"`
 	ModifiedAt      int64  `json:"modified_at"`
 	Token           string `json:"device_token"`
 	PasswordVersion int64  `json:"password_version"`
+	// Readiness is the fork's third addition: the grants an Android device
+	// holds. Absent from every other client.
+	Readiness *telemetry.Readiness `json:"readiness"`
 }
 
 // deviceSecret pulls the device credential from wherever the client put it. The
@@ -173,6 +176,18 @@ func (h *Handlers) HandleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	if err := h.telemetryService.ProcessHeartbeat(ctx, device.ID); err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "failed to process heartbeat")
 		return
+	}
+
+	if req.Readiness != nil {
+		if err := h.telemetryService.RecordReadiness(ctx, device.ID, *req.Readiness); err != nil {
+			// Like the password below: a report nobody could store is no
+			// reason to lose the heartbeat that carried it.
+			log.Error().Err(err).Str("device_id", device.ID.String()).Msg("failed to record device readiness")
+		}
+	}
+
+	if err := h.telemetryService.ReconcileConnections(ctx, device.ID, req.Conns); err != nil {
+		log.Error().Err(err).Str("device_id", device.ID.String()).Msg("failed to reconcile reported connections")
 	}
 
 	disconnect, err := h.telemetryService.TakePendingDisconnects(ctx, device.ID)

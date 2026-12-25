@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"time"
 
 	"github.com/OpenDeskViewer/platform/api/internal/config"
@@ -274,6 +273,8 @@ func (s *Service) recomputeConnectivity(ctx context.Context) {
 		log.Error().Err(err).Msg("Failed to update stale devices")
 	}
 
+	s.EndConnectionsOfOfflineDevices(ctx)
+
 	if offline > 0 || stale > 0 {
 		log.Info().Int("offline", offline).Int("stale", stale).Msg("device connectivity changed")
 	}
@@ -320,7 +321,7 @@ func (s *Service) NotificationWorker(ctx context.Context) {
 		return
 	}
 
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := monitoring.NewWebhookClient()
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 

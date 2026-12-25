@@ -66,11 +66,23 @@ func newDeviceServer(t *testing.T, f *fixture) *deviceServer {
 	router.HandleFunc("/api/enroll", enrollHandler.HandleEnroll)
 	router.HandleFunc("/api/heartbeat", handlers.HandleHeartbeat)
 	router.HandleFunc("/api/sysinfo", handlers.HandleSysinfo)
+	router.HandleFunc("/api/audit/alarm", handlers.HandleDeviceAuditAlarm)
+	// The signed-in half has tests of its own in audit_conn_test.go.
+	signedIn := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
+	router.Handle("/api/audit/conn", rustdeskapi.ByDeviceCredential(http.HandlerFunc(handlers.HandleDeviceAuditConn), signedIn))
+	router.Handle("/api/audit/file", rustdeskapi.ByDeviceCredential(http.HandlerFunc(handlers.HandleDeviceAuditFile), signedIn))
 
 	return &deviceServer{router: router, f: f}
 }
 
 func (s *deviceServer) post(t *testing.T, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	return s.postAs(t, "", path, body)
+}
+
+// postAs is post with the device's credential in the header, where the client
+// puts it.
+func (s *deviceServer) postAs(t *testing.T, secret, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 
 	var reader io.Reader
@@ -80,6 +92,9 @@ func (s *deviceServer) post(t *testing.T, path, body string) *httptest.ResponseR
 	req := httptest.NewRequest(http.MethodPost, path, reader)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Real-IP", "198.51.100.20")
+	if secret != "" {
+		req.Header.Set("X-Device-Token", secret)
+	}
 
 	w := httptest.NewRecorder()
 	s.router.ServeHTTP(w, req)

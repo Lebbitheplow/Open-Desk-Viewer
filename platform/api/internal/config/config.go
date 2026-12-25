@@ -89,6 +89,26 @@ type Config struct {
 	// without them would present a portal offering rotation that does nothing.
 	DevicePasswordKey string
 
+	// Browser viewer. The API dials the rendezvous and relay servers on the
+	// browser's behalf, over their WebSocket ports, so these are addresses on the
+	// internal network and not the public host.
+	ViewerRendezvousURL      string
+	ViewerRelayURL           string
+	ViewerMaxSessionMinutes  int
+	ViewerMaxSessionsPerUser int
+
+	// RequireMFA makes an account created from the portal enrol a second factor
+	// before its first sign-in completes.
+	RequireMFA bool
+
+	// ClientDownloadURL is where a person gets the app, shown in the portal next
+	// to the registration steps. Empty hides it.
+	ClientDownloadURL string
+
+	// StatisticsEnabled is whether this deployment runs the Grafana dashboards,
+	// and so whether the portal links to them.
+	StatisticsEnabled bool
+
 	// Worker
 	WorkerIntervalHeartbeatCheckSeconds int
 	WorkerIntervalTokenCleanupHours     int
@@ -131,6 +151,11 @@ func LoadConfig(envFile string) (*Config, error) {
 	viper.SetDefault("WORKER_INTERVAL_TOKEN_CLEANUP_HOURS", 24)
 	viper.SetDefault("WORKER_INTERVAL_AUDIT_CLEANUP_DAYS", 90)
 	viper.SetDefault("DEBUG", false)
+	viper.SetDefault("VIEWER_RENDEZVOUS_URL", "ws://hbbs:21118")
+	viper.SetDefault("VIEWER_RELAY_URL", "ws://hbbr:21119")
+	viper.SetDefault("VIEWER_MAX_SESSION_MINUTES", 480)
+	viper.SetDefault("VIEWER_MAX_SESSIONS_PER_USER", 5)
+	viper.SetDefault("REQUIRE_MFA", true)
 
 	// No env prefix: docker-compose passes POSTGRES_HOST, KEYCLOAK_REALM and the
 	// rest under their bare names, and a prefix here would silently read none of
@@ -188,6 +213,16 @@ func LoadConfig(envFile string) (*Config, error) {
 		AuditRetentionDays: viper.GetInt("AUDIT_RETENTION_DAYS"),
 
 		DevicePasswordKey: viper.GetString("DEVICE_PASSWORD_KEY"),
+
+		ViewerRendezvousURL:      viper.GetString("VIEWER_RENDEZVOUS_URL"),
+		ViewerRelayURL:           viper.GetString("VIEWER_RELAY_URL"),
+		ViewerMaxSessionMinutes:  viper.GetInt("VIEWER_MAX_SESSION_MINUTES"),
+		ViewerMaxSessionsPerUser: viper.GetInt("VIEWER_MAX_SESSIONS_PER_USER"),
+
+		RequireMFA: viper.GetBool("REQUIRE_MFA"),
+
+		StatisticsEnabled: viper.GetBool("STATISTICS_ENABLED"),
+		ClientDownloadURL: strings.TrimSpace(viper.GetString("CLIENT_DOWNLOAD_URL")),
 
 		WorkerIntervalHeartbeatCheckSeconds: viper.GetInt("WORKER_INTERVAL_HEARTBEAT_CHECK_SECONDS"),
 		WorkerIntervalTokenCleanupHours:     viper.GetInt("WORKER_INTERVAL_TOKEN_CLEANUP_HOURS"),
@@ -268,6 +303,11 @@ func (c *Config) ValidateAPI() error {
 	if c.PublicHost == "" {
 		return fmt.Errorf("PUBLIC_HOST is required")
 	}
+	// It is drawn as a link, and what it downloads is installed on customers'
+	// devices, so it is https or nothing.
+	if c.ClientDownloadURL != "" && !strings.HasPrefix(c.ClientDownloadURL, "https://") {
+		return fmt.Errorf("CLIENT_DOWNLOAD_URL must begin with https://")
+	}
 	if c.JWTSecret == "" {
 		return fmt.Errorf("JWT_SECRET is required (must be at least 64 characters)")
 	}
@@ -292,6 +332,18 @@ func (c *Config) ValidateAPI() error {
 	}
 	if !strings.HasSuffix(strings.TrimSuffix(c.OIDCIssuer, "/"), "/realms/"+c.KeycloakRealm) {
 		return fmt.Errorf("OIDC_ISSUER %q must end in /realms/%s to match the tokens Keycloak issues", c.OIDCIssuer, c.KeycloakRealm)
+	}
+
+	for name, raw := range map[string]string{
+		"VIEWER_RENDEZVOUS_URL": c.ViewerRendezvousURL,
+		"VIEWER_RELAY_URL":      c.ViewerRelayURL,
+	} {
+		if !strings.HasPrefix(raw, "ws://") && !strings.HasPrefix(raw, "wss://") {
+			return fmt.Errorf("%s %q must be a ws:// or wss:// URL", name, raw)
+		}
+	}
+	if c.ViewerMaxSessionMinutes < 1 || c.ViewerMaxSessionsPerUser < 1 {
+		return fmt.Errorf("VIEWER_MAX_SESSION_MINUTES and VIEWER_MAX_SESSIONS_PER_USER must be at least 1")
 	}
 
 	// Empty is valid and is the intended default: the portal shares an origin

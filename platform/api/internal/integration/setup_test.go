@@ -135,6 +135,7 @@ func (f *fixture) reset(t *testing.T) {
 		         devices, device_groups, support_groups,
 	         enrollment_tokens, device_credentials, device_observations,
 	         device_disconnect_requests, device_strategies, device_passwords,
+	         viewer_sessions, connection_sessions,
 	         device_connectivity_events, notification_deliveries, notification_targets,
 		         locations, customers, users,
 		         -- Cascaded from users, but listed so the intent survives a

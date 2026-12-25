@@ -1,0 +1,19 @@
+apiVersion: 1
+datasources:
+  - name: OpenDeskViewer
+    uid: odv
+    type: grafana-postgresql-datasource
+    access: proxy
+    url: postgres:5432
+    # Reads the stats views and nothing else; migration 000017 creates it.
+    user: odv_grafana
+    isDefault: true
+    editable: false
+    jsonData:
+      database: $POSTGRES_DB
+      # The bundled postgres has no certificate and is on a private network.
+      sslmode: disable
+      postgresVersion: 1600
+      maxOpenConns: 8
+    secureJsonData:
+      password: $GRAFANA_DB_PASSWORD

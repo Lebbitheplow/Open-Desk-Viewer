@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/OpenDeskViewer/platform/api/internal/audit"
 	"github.com/OpenDeskViewer/platform/api/internal/identity"
 	"github.com/rs/zerolog/log"
 )
@@ -23,6 +24,11 @@ type TokenValidator interface {
 type UserDirectory interface {
 	ResolveUser(ctx context.Context, claims *identity.JWTClaims) (*identity.User, error)
 	GetSessionUser(ctx context.Context, sessionToken string) (*identity.User, error)
+}
+
+// KeyDirectory maps an API key onto the user it acts for.
+type KeyDirectory interface {
+	GetAPIKeyUser(ctx context.Context, token, ip string) (*identity.User, error)
 }
 
 // withAuthToken stores the raw auth token in context
@@ -44,7 +50,23 @@ func GetAuthTokenFromContext(ctx context.Context) (string, bool) {
 // Both dependencies are mandatory. A nil validator would let every request
 // through unauthenticated, so it is rejected at construction rather than
 // silently skipped per request.
+//
+// It refuses API keys. A route that accepts them is registered behind
+// APIMiddleware instead, so a key works only where somebody decided it should.
 func JWTMiddleware(validator TokenValidator, users UserDirectory) Middleware {
+	return authenticate(validator, users, nil)
+}
+
+// APIMiddleware is JWTMiddleware for routes that also accept API keys. The
+// handler behind it decides what the key may do; see apiv1.AllowKeys.
+func APIMiddleware(validator TokenValidator, users UserDirectory, keys KeyDirectory) Middleware {
+	if keys == nil {
+		panic("httpx: APIMiddleware requires a key directory")
+	}
+	return authenticate(validator, users, keys)
+}
+
+func authenticate(validator TokenValidator, users UserDirectory, keys KeyDirectory) Middleware {
 	if validator == nil {
 		panic("httpx: JWTMiddleware requires a token validator")
 	}
@@ -69,7 +91,17 @@ func JWTMiddleware(validator TokenValidator, users UserDirectory) Middleware {
 			ctx := withAuthToken(r.Context(), tokenString)
 			requestID := requestIDFromContext(ctx)
 
-			user, err := resolveCredential(ctx, validator, users, tokenString)
+			var user *identity.User
+			var err error
+			if strings.HasPrefix(tokenString, identity.APIKeyPrefix) {
+				if keys == nil {
+					WriteError(w, http.StatusForbidden, "API keys are not accepted here")
+					return
+				}
+				user, err = keys.GetAPIKeyUser(ctx, tokenString, ClientIP(r))
+			} else {
+				user, err = resolveCredential(ctx, validator, users, tokenString)
+			}
 			if err != nil {
 				log.Debug().Err(err).Str("request_id", requestID).Msg("credential rejected")
 				WriteError(w, http.StatusUnauthorized, "invalid token")
@@ -84,6 +116,11 @@ func JWTMiddleware(validator TokenValidator, users UserDirectory) Middleware {
 				return
 			}
 
+			// Everything recorded from here on names the key as well as the
+			// person it acts for.
+			if user.APIKey != nil {
+				ctx = audit.WithAPIKey(ctx, user.APIKey.Name)
+			}
 			next.ServeHTTP(w, r.WithContext(withUser(ctx, user)))
 		})
 	}

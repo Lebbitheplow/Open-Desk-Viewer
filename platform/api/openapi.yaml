@@ -780,6 +780,8 @@ paths:
                 strategy:
                   type: object
                   description: Central config push
+                readiness:
+                  $ref: '#/components/schemas/ReadinessReport'
               required:
                 - id
                 - uuid
@@ -900,6 +902,14 @@ paths:
         reach: a user_id in the body is ignored and an unreachable or unknown
         device is 403. The device may be named by its RustDesk id (the stock
         client's "id") or by our uuid ("device_id").
+
+
+        A request carrying X-Device-Token is an enrolled device reporting a
+        connection made to it, and is handled separately: the credential names
+        the device, the body's id has to match it, and the answer is 200 with an
+        empty body, which is what the client takes to mean the record was kept.
+        No user is recorded for such a session. A browser session the API is
+        carrying itself is recognised and not recorded twice.
       operationId: postAuditConn
       tags:
         - Audit
@@ -979,8 +989,9 @@ paths:
     post:
       summary: Record file transfer audit
       description: >-
-        Same authorisation rules as /api/audit/conn. The actor comes from the
-        token and the device must be reachable by the caller.
+        Same authorisation rules as /api/audit/conn, including for a device
+        reporting under its own X-Device-Token. The actor comes from the token
+        and the device must be reachable by the caller.
       operationId: postAuditFile
       tags:
         - Audit
@@ -1018,6 +1029,45 @@ paths:
           description: No authenticated user
         '403':
           description: The device is unknown to this deployment, or not reachable by the caller
+
+  /api/audit/alarm:
+    post:
+      summary: Record a refused connection
+      description: >-
+        Sent by an enrolled device when it turns somebody away: repeated failed
+        sign-ins, or an address or ID that is not on its allowed list. Recorded
+        in the audit log as device.security_alarm.
+      operationId: postAuditAlarm
+      tags:
+        - Audit
+      security: []
+      parameters:
+        - name: X-Device-Token
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, typ]
+              properties:
+                id:
+                  type: string
+                typ:
+                  type: integer
+                  description: The client's AlarmAuditType.
+                info:
+                  type: string
+                conn_id:
+                  type: integer
+      responses:
+        '200':
+          description: Recorded. The body is empty.
+        '401':
+          description: Not an enrolled device, or not the one it claims to be
 
   # ========== Device Deployment (optional - for managed clients) ==========
 
@@ -1212,9 +1262,10 @@ paths:
         - name: q
           in: query
           description: >-
-            Substring match on device name, hostname or serial number. Name and
-            hostname are trigram-indexed; serial is not, so prefer the `serial`
-            parameter when the exact value is known.
+            Every word must match, each against any of: device name, hostname,
+            serial or RustDesk id; customer name, code, external id, contact
+            name, email, phone or address; location name, address or external
+            id. Digits match a phone number however either was punctuated.
           schema:
             type: string
         - name: serial
@@ -1225,11 +1276,35 @@ paths:
             renaming the device with PATCH /api/v1/devices/{id}.
           schema:
             type: string
+        - name: rustdesk_id
+          in: query
+          description: Exact RustDesk id. Spaces are ignored.
+          schema:
+            type: string
         - name: state
           in: query
           schema:
             type: string
             enum: [DISCOVERED, ACTIVE, DISABLED, DECOMMISSIONED]
+        - name: connectivity
+          in: query
+          schema:
+            type: string
+            enum: [ONLINE, STALE, OFFLINE, UNKNOWN]
+        - name: setup
+          in: query
+          description: >-
+            Whether the device reports every permission unattended access needs.
+            Devices that report nothing match neither.
+          schema:
+            type: string
+            enum: [ready, incomplete]
+        - name: sort
+          in: query
+          description: online lists devices that are online first
+          schema:
+            type: string
+            enum: [name, online]
         - name: customer
           in: query
           schema:
@@ -1259,6 +1334,83 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
+    patch:
+      summary: Rename, place, disable or re-enable many devices
+      description: >-
+        Administrator, or an API key that can make changes. Each entry names one
+        device by exactly one of id, rustdesk_id or serial_number, and stands
+        alone: the answer is 200 with a result per entry, in order, whether or
+        not every entry succeeded. Use the reassign route to change a customer.
+      operationId: updateDevices
+      tags:
+        - Portal
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [devices]
+              properties:
+                devices:
+                  type: array
+                  minItems: 1
+                  maxItems: 500
+                  items:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                        format: uuid
+                      rustdesk_id:
+                        type: string
+                        description: Spaces are ignored.
+                      serial_number:
+                        type: string
+                      name:
+                        type: string
+                        maxLength: 255
+                      location_id:
+                        type: string
+                        description: A location of the device's customer. Empty clears it.
+                      state:
+                        type: string
+                        enum: [ACTIVE, DISABLED, DECOMMISSIONED]
+            example:
+              devices:
+                - serial_number: R5CX00EXAMPLE
+                  name: Front desk phone
+      responses:
+        '200':
+          description: One result per entry
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  updated:
+                    type: integer
+                  failed:
+                    type: integer
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        index:
+                          type: integer
+                        device_id:
+                          type: string
+                          format: uuid
+                        updated:
+                          type: boolean
+                        error:
+                          type: string
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
   /api/v1/devices/{id}:
     parameters:
       - $ref: '#/components/parameters/DeviceId'
@@ -1279,7 +1431,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
     patch:
-      summary: Rename a device or move it to another customer or location
+      summary: Rename, move, disable or re-enable a device
       operationId: updateDevice
       tags:
         - Portal
@@ -1297,6 +1449,9 @@ paths:
                   type: string
                 location_id:
                   type: string
+                state:
+                  type: string
+                  enum: [ACTIVE, DISABLED, DECOMMISSIONED]
       responses:
         '200':
           $ref: '#/components/responses/Success'
@@ -1304,6 +1459,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          description: The device has not been claimed yet
     delete:
       summary: Delete a device
       operationId: deleteDevice
@@ -1450,14 +1607,195 @@ paths:
                         items:
                           $ref: '#/components/schemas/PortalSession'
 
+  /api/v1/devices/{id}/viewer-sessions:
+    parameters:
+      - $ref: '#/components/parameters/DeviceId'
+    post:
+      summary: Start a browser session on this device
+      description: >
+        Returns a single-use ticket, valid for a minute, that opens the stream at
+        `stream_path`: a WebSocket offering the subprotocols `odv.viewer.v1` and
+        `ticket.<ticket>`. The stream route is authenticated by that ticket and
+        carries the device protocol, encrypted between the browser and the
+        device.
+      operationId: createViewerSession
+      tags:
+        - Portal
+      security:
+        - bearerAuth: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                view_only:
+                  type: boolean
+      responses:
+        '201':
+          description: The session and its ticket
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ViewerSessionTicket'
+        '403':
+          description: Not authorised for this device
+        '429':
+          description: Too many sessions already open
+
+  /api/v1/viewer-sessions:
+    get:
+      summary: Sessions open now
+      description: >
+        Everything for administrators, managers and Read Only, including sessions
+        made with the RustDesk client, which carry conn_id and no user. A
+        technician sees their own browser sessions.
+      operationId: listViewerSessions
+      tags:
+        - Portal
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: A page of sessions
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total:
+                    type: integer
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ViewerSession'
+
+  /api/v1/viewer-sessions/{id}/login-proof:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      summary: Answer the device's password challenge
+      description: >
+        Computes the response the device expects, so the browser never holds the
+        device password. Only for the session's own user, only while it is open,
+        and limited to a few attempts.
+      operationId: proveViewerLogin
+      tags:
+        - Portal
+      security:
+        - bearerAuth: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                salt:
+                  type: string
+                challenge:
+                  type: string
+      responses:
+        '200':
+          description: The response to send
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  proof:
+                    type: string
+                    format: byte
+                  applied:
+                    type: boolean
+        '403':
+          description: Not your session
+        '404':
+          description: The device has no managed password yet
+        '409':
+          description: The session is no longer open
+        '429':
+          description: Too many attempts
+
+  /api/v1/viewer-sessions/{id}/terminate:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      summary: End a browser session
+      description: >
+        Open to the session's own user and to administrators and managers. The
+        stream closes within a few seconds.
+      operationId: terminateViewerSession
+      tags:
+        - Portal
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Done
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+        '403':
+          description: Not your session
+
+  /api/v1/viewer-sessions/{id}/note:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    put:
+      summary: Record what was done in a session
+      operationId: noteViewerSession
+      tags:
+        - Portal
+      security:
+        - bearerAuth: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note:
+                  type: string
+      responses:
+        '200':
+          description: Done
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+        '403':
+          description: Not your session
+
   /api/v1/devices/{id}/disconnect:
     parameters:
       - $ref: '#/components/parameters/DeviceId'
     post:
       summary: End live sessions on this device
       description: >-
-        Queues a disconnect for the device's next heartbeat. It is not
-        immediate: the client polls every 15 seconds, applies the connection ids
+        Browser sessions end within seconds. Sessions from the desktop client
+        are queued for the device's next heartbeat, which is not immediate: the client polls every 15 seconds, applies the connection ids
         it is given, and acknowledges nothing. With no conn_ids the platform
         ends every session it believes is open on the device.
       operationId: disconnectDevice
@@ -1489,6 +1827,8 @@ paths:
                     type: integer
                   delivered_at_heartbeat:
                     type: boolean
+                  browser_sessions_ended:
+                    type: integer
         '403':
           description: Not authorised for this device
 
@@ -1680,6 +2020,146 @@ paths:
         '403':
           description: Administrator access required
 
+  /api/v1/statistics/session:
+    get:
+      summary: Open the statistics dashboards
+      description: >-
+        For anybody who can see the whole fleet. Sets the cookie the dashboards
+        are opened with and returns their address. Only a browser needs this.
+      operationId: getStatisticsSession
+      tags:
+        - Portal
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The cookie, and where to go
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  url:
+                    type: string
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: This deployment does not run the dashboards
+
+  /api/statistics/auth:
+    get:
+      summary: Whether a request for the dashboards may proceed
+      description: Called by the reverse proxy, not by clients.
+      operationId: getStatisticsAuth
+      tags:
+        - Portal
+      responses:
+        '200':
+          description: Yes, with the user and role in response headers
+        '302':
+          description: No; back to the portal
+
+  /api/v1/api-keys:
+    get:
+      summary: List API keys
+      description: >-
+        Never the value, only its first characters. Revoked keys stay listed so
+        the name in an old audit event can be looked up. Not open to API keys.
+      operationId: getApiKeys
+      tags:
+        - Portal
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Every key and whether it would work now
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total:
+                    type: integer
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ApiKey'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      summary: Create an API key
+      description: >-
+        Administrator only. The key acts for whoever creates it, within the
+        routes that accept keys, and is sent as a bearer token. This response is
+        the only time it is shown.
+      operationId: createApiKey
+      tags:
+        - Portal
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                  maxLength: 100
+                can_write:
+                  type: boolean
+                  default: false
+                expires_in_days:
+                  description: Left out, the key does not expire.
+                  type: integer
+                  minimum: 1
+                  maximum: 3650
+      responses:
+        '201':
+          description: The key, shown once
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  key:
+                    type: string
+                  expires_at:
+                    type: string
+                    format: date-time
+                    nullable: true
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/api-keys/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    delete:
+      summary: Revoke an API key
+      description: Administrator only. Takes effect on the key's next request.
+      operationId: revokeApiKey
+      tags:
+        - Portal
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          $ref: '#/components/responses/Success'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: No such key, or it was already revoked
+
   /api/v1/notification-targets:
     get:
       summary: List webhook targets
@@ -1742,7 +2222,7 @@ paths:
                   type: array
                   items:
                     type: string
-                    enum: [device.offline, device.stale, device.online]
+                    enum: [device.offline, device.stale, device.online, device.not_ready]
                 enabled:
                   type: boolean
               required:
@@ -1766,6 +2246,40 @@ paths:
         schema:
           type: string
           format: uuid
+    patch:
+      summary: Pause a webhook target, or choose its events
+      description: >-
+        Administrator only. The URL and secret cannot be changed: a target that
+        points somewhere else is a different target.
+      operationId: updateNotificationTarget
+      tags:
+        - Portal
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled:
+                  type: boolean
+                event_types:
+                  description: Empty means every event.
+                  type: array
+                  items:
+                    type: string
+                    enum: [device.offline, device.stale, device.online, device.not_ready]
+      responses:
+        '200':
+          description: The target as it is now
+        '400':
+          description: Nothing to change, or an event type that does not exist
+        '403':
+          description: Administrator access required
+        '404':
+          description: No such target
     delete:
       summary: Remove a webhook target
       operationId: deleteNotificationTarget
@@ -1776,6 +2290,33 @@ paths:
       responses:
         '200':
           description: Target removed
+        '403':
+          description: Administrator access required
+        '404':
+          description: No such target
+
+  /api/v1/notification-targets/{id}/test:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      summary: Send a test message to a webhook target
+      description: >-
+        Administrator only. Queued like any other delivery and sent even if the
+        target is paused or subscribes to other events. The delivery list says
+        whether it arrived.
+      operationId: testNotificationTarget
+      tags:
+        - Portal
+      security:
+        - bearerAuth: []
+      responses:
+        '202':
+          description: The test is queued
         '403':
           description: Administrator access required
         '404':
@@ -1926,6 +2467,11 @@ paths:
       security:
         - bearerAuth: []
       parameters:
+        - name: q
+          in: query
+          description: Every word must match a name, code, external id or contact detail
+          schema:
+            type: string
         - $ref: '#/components/parameters/Current'
         - $ref: '#/components/parameters/PageSize'
       responses:
@@ -1965,6 +2511,14 @@ paths:
                 external_id:
                   type: string
                 description:
+                  type: string
+                contact_name:
+                  type: string
+                contact_email:
+                  type: string
+                contact_phone:
+                  type: string
+                address:
                   type: string
               required:
                 - code
@@ -2018,6 +2572,14 @@ paths:
                 external_id:
                   type: string
                 description:
+                  type: string
+                contact_name:
+                  type: string
+                contact_phone:
+                  type: string
+                contact_email:
+                  type: string
+                address:
                   type: string
       responses:
         '200':
@@ -2718,6 +3280,168 @@ paths:
         '503':
           description: Keycloak admin access is not configured
 
+  /api/v1/users/{id}/account:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+    get:
+      summary: How this person's account can sign in
+      operationId: getUserAccount
+      tags:
+        - Portal
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Sign-in status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountStatus'
+        '404':
+          description: The identity provider has no such account
+
+  /api/v1/users/{id}/reset-password:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+    post:
+      summary: Set a temporary password
+      description: >
+        The password is returned once and must be changed at the next sign-in.
+        Everything the person has open is signed out.
+      operationId: resetUserPassword
+      tags:
+        - Portal
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The temporary password
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  temporary_password:
+                    type: string
+        '403':
+          description: Not an administrator or manager, or a manager acting on an administrator
+
+  /api/v1/users/{id}/reset-mfa:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+    post:
+      summary: Remove the second factor and require a new one
+      description: >
+        Signs the person out. They enrol again at their next sign-in.
+      operationId: resetUserMFA
+      tags:
+        - Portal
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Done
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+        '403':
+          description: Not an administrator or manager, or a manager acting on an administrator
+
+  /api/v1/users/{id}/unlock:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+    post:
+      summary: Clear a lock from failed sign-ins
+      operationId: unlockUser
+      tags:
+        - Portal
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Done
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+        '403':
+          description: Not an administrator or manager, or a manager acting on an administrator
+
+  /api/v1/users/{id}/sign-out:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+    post:
+      summary: Sign a person out everywhere
+      description: >
+        Portal tokens already issued stop working at once, and browser sessions
+        on devices end. Anyone may do this to their own account; doing it to
+        somebody else takes an administrator.
+      operationId: signOutUser
+      tags:
+        - Portal
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Done
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+        '403':
+          description: Not an administrator or manager, or a manager acting on an administrator
+
+  /api/v1/me:
+    get:
+      summary: The signed-in user and what they may do
+      operationId: getMe
+      tags:
+        - Portal
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The caller
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Me'
+
   /api/v1/users/{id}/roles:
     parameters:
       - name: id
@@ -3151,6 +3875,43 @@ components:
         occurred_at:
           type: string
           format: date-time
+    ApiKey:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        prefix:
+          type: string
+        can_write:
+          type: boolean
+        created_by:
+          description: Whose rights the key uses.
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        last_used_at:
+          type: string
+          format: date-time
+          nullable: true
+        last_used_ip:
+          type: string
+          nullable: true
+        revoked_at:
+          type: string
+          format: date-time
+          nullable: true
+        working:
+          description: False when the key would be refused now, for whichever reason.
+          type: boolean
+
     NotificationTarget:
       type: object
       properties:
@@ -3576,6 +4337,9 @@ components:
         active_devices:
           type: integer
           format: int64
+        setup_incomplete:
+          description: Devices that report a missing permission
+          type: integer
         stale_devices:
           type: integer
           format: int64
@@ -3595,9 +4359,69 @@ components:
           type: integer
           format: int64
 
+    ReadinessReport:
+      description: >-
+        What an Android client says about its own setup. Other clients leave it
+        out.
+      type: object
+      properties:
+        accessibility:
+          type: boolean
+        battery_exempt:
+          type: boolean
+        overlay:
+          type: boolean
+        notifications:
+          type: boolean
+        projection:
+          description: A screen capture permission is held, or would be granted silently
+          type: boolean
+        locked:
+          type: boolean
+        capture_mode:
+          type: string
+          enum: ['', projection, screenshot]
+        manufacturer:
+          type: string
+        model:
+          type: string
+        os_version:
+          type: string
+
+    Readiness:
+      type: object
+      properties:
+        ready:
+          description: The device can be worked on with nobody holding it
+          type: boolean
+        missing:
+          type: array
+          items:
+            type: string
+            enum: [accessibility, battery_exempt, overlay]
+        notifications:
+          type: boolean
+        projection:
+          type: boolean
+        locked:
+          type: boolean
+        capture_mode:
+          type: string
+        manufacturer:
+          type: string
+        model:
+          type: string
+        os_version:
+          type: string
+        changed_at:
+          type: string
+          format: date-time
+
     PortalDevice:
       type: object
       properties:
+        readiness:
+          $ref: '#/components/schemas/Readiness'
         id:
           type: string
           format: uuid
@@ -3628,6 +4452,18 @@ components:
           format: uuid
         location_name:
           type: string
+        customer_code:
+          type: string
+        contact_name:
+          type: string
+        contact_email:
+          type: string
+        contact_phone:
+          type: string
+        customer_address:
+          type: string
+        location_address:
+          type: string
         client_version:
           type: string
         created_at:
@@ -3636,6 +4472,99 @@ components:
         updated_at:
           type: string
           format: date-time
+
+    ViewerSessionTicket:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        ticket:
+          type: string
+        ticket_expires_at:
+          type: string
+          format: date-time
+        stream_path:
+          type: string
+        rustdesk_id:
+          type: string
+        device_name:
+          type: string
+        device_os:
+          type: string
+        customer_name:
+          type: string
+        view_only:
+          type: boolean
+
+    ViewerSession:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        device_id:
+          type: string
+          format: uuid
+        device_name:
+          type: string
+        customer_name:
+          type: string
+        user_id:
+          type: integer
+          format: int64
+        user_name:
+          type: string
+        user_email:
+          type: string
+        conn_id:
+          type: integer
+          format: int32
+          description: >
+            Set for a session made with the RustDesk client, which has no user.
+            Pass it to POST /devices/{id}/disconnect to end the session.
+        view_only:
+          type: boolean
+        started_at:
+          type: string
+          format: date-time
+        connected_from:
+          type: string
+        ending:
+          type: boolean
+
+    AccountStatus:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+        mfa_enabled:
+          type: boolean
+        mfa_pending:
+          type: boolean
+        password_change_pending:
+          type: boolean
+        locked_out:
+          type: boolean
+
+    Me:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+        email:
+          type: string
+        display_name:
+          type: string
+        roles:
+          type: array
+          items:
+            type: string
+        permissions:
+          type: object
+          additionalProperties:
+            type: boolean
 
     PortalDeviceDetail:
       allOf:
@@ -3694,6 +4623,14 @@ components:
         external_id:
           type: string
         description:
+          type: string
+        contact_name:
+          type: string
+        contact_email:
+          type: string
+        contact_phone:
+          type: string
+        address:
           type: string
         device_count:
           type: integer
@@ -3922,6 +4859,14 @@ components:
           type: integer
         audit_retention_days:
           type: integer
+        client_download_url:
+          description: Where to get the app, or empty
+          type: string
+        notification_events:
+          description: Every event a webhook target can subscribe to
+          type: array
+          items:
+            type: string
         device_stale_after_seconds:
           type: integer
         device_offline_after_seconds:

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/OpenDeskViewer/platform/api/internal/postgres"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -15,12 +16,30 @@ import (
 func (s *AuthService) ResolveUser(ctx context.Context, claims *JWTClaims) (*User, error) {
 	user, err := s.GetUserByKeycloakSubject(ctx, claims.Subject)
 	if err == nil {
+		if user.SessionsRevokedAt != nil && claims.IssuedAt <= user.SessionsRevokedAt.Unix() {
+			return nil, ErrSessionRevoked
+		}
 		return user, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
 	return s.provisionUser(ctx, claims)
+}
+
+// ErrSessionRevoked reports a token issued before its owner was signed out
+// everywhere.
+var ErrSessionRevoked = errors.New("the session this token belongs to was revoked")
+
+// RevokeSessions refuses every credential the user holds now: portal tokens by
+// their issue time, and the RustDesk client's stored sessions by removal.
+func RevokeSessions(ctx context.Context, db *postgres.Pool, userID int64) error {
+	_, err := db.Exec(ctx, `
+		WITH revoked AS (
+			UPDATE users SET sessions_revoked_at = now() WHERE id = $1 RETURNING id
+		)
+		DELETE FROM client_sessions USING revoked WHERE client_sessions.user_id = revoked.id`, userID)
+	return err
 }
 
 // ServiceAccountPrefix is how Keycloak names the user behind a client-credentials
@@ -60,11 +79,26 @@ func (s *AuthService) provisionUser(ctx context.Context, claims *JWTClaims) (*Us
 
 	displayName := firstNonEmpty(claims.Name, username, email)
 
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to provision user %q: %w", email, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// The portal opens with several requests at once, and on a first sign-in
+	// each of them gets here. They take turns: ON CONFLICT covers the subject
+	// and not the email, so two at once had one of them refused, and the user
+	// told they were signed out. The role is granted in the same transaction, so
+	// whoever waited does not see an account that cannot do anything yet.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, claims.Subject); err != nil {
+		return nil, fmt.Errorf("failed to provision user %q: %w", email, err)
+	}
+
 	// xmax = 0 is true only for a freshly inserted row, which distinguishes a
 	// first sign-in from a claim refresh on an existing account.
 	var userID int64
 	var created bool
-	err := s.db.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		INSERT INTO users (keycloak_subject, email, display_name)
 		VALUES ($1, $2, $3)
 		ON CONFLICT (keycloak_subject) DO UPDATE
@@ -90,7 +124,7 @@ func (s *AuthService) provisionUser(ctx context.Context, claims *JWTClaims) (*Us
 
 		// Only on creation: re-granting on every sign-in would undo an
 		// administrator who deliberately removed the role.
-		_, err = s.db.Exec(ctx, `
+		_, err = tx.Exec(ctx, `
 			INSERT INTO user_roles (user_id, role_id)
 			SELECT $1, r.id FROM roles r WHERE r.name = $2
 			ON CONFLICT DO NOTHING
@@ -98,6 +132,9 @@ func (s *AuthService) provisionUser(ctx context.Context, claims *JWTClaims) (*Us
 		if err != nil {
 			return nil, fmt.Errorf("failed to grant %q to user %q: %w", role, email, err)
 		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("failed to provision user %q: %w", email, err)
 	}
 
 	return s.GetUserByID(ctx, userID)

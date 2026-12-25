@@ -36,6 +36,15 @@ type Event struct {
 	SupportGroupID *uuid.UUID `json:"support_group_id,omitempty"`
 }
 
+type apiKeyContext struct{}
+
+// WithAPIKey marks everything recorded under ctx as done with an API key. The
+// actor stays the person the key acts for, so without this a script's changes
+// would read as theirs.
+func WithAPIKey(ctx context.Context, name string) context.Context {
+	return context.WithValue(ctx, apiKeyContext{}, name)
+}
+
 // Recorder records audit events.
 type Recorder interface {
 	Record(ctx context.Context, e Event) error
@@ -66,6 +75,10 @@ func (s *Service) Record(ctx context.Context, e Event) error {
 	}
 	if e.ResourceID != "" {
 		e.Metadata["resource_id"] = e.ResourceID
+	}
+
+	if key, ok := ctx.Value(apiKeyContext{}).(string); ok {
+		e.Metadata["api_key"] = key
 	}
 
 	metadataJSON, err := json.Marshal(e.Metadata)

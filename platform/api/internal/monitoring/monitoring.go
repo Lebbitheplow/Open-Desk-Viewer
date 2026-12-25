@@ -28,7 +28,16 @@ const (
 	EventDeviceOffline = "device.offline"
 	EventDeviceStale   = "device.stale"
 	EventDeviceOnline  = "device.online"
+	// EventDeviceNotReady is a device that lost a permission unattended access
+	// depends on, usually because an update or a person switched it off.
+	EventDeviceNotReady = "device.not_ready"
+	// EventTest is sent only when somebody asks for it, to one target.
+	EventTest = "platform.test"
 )
+
+// Subscribable is every event a target can ask for. EventTest is not in it: a
+// test reaches its target whatever that target subscribes to.
+var Subscribable = []string{EventDeviceOffline, EventDeviceStale, EventDeviceOnline, EventDeviceNotReady}
 
 // Service records connectivity transitions.
 type Service struct {
@@ -216,6 +225,27 @@ func (s *Service) Enqueue(ctx context.Context, eventType string, payload map[str
 		  AND (cardinality(t.event_types) = 0 OR $1::text = ANY(t.event_types))
 	`, eventType, body)
 	return err
+}
+
+// EnqueueTest queues a test message for one target, and reports whether there is
+// such a target. It goes through the same outbox as everything else, because a
+// test that took a shorter path would prove the shorter path works.
+func (s *Service) EnqueueTest(ctx context.Context, targetID uuid.UUID) (bool, error) {
+	body, err := json.Marshal(map[string]any{
+		"message":     "This is a test from OpenDeskViewer.",
+		"occurred_at": time.Now().UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		return false, err
+	}
+	tag, err := s.db.Exec(ctx, `
+		INSERT INTO notification_deliveries (target_id, event_type, payload)
+		SELECT id, $2, $3::jsonb FROM notification_targets WHERE id = $1
+	`, targetID, EventTest, body)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // RecordAndNotify is what callers use: record the transitions and enqueue a

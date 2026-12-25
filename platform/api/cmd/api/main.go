@@ -24,6 +24,7 @@ import (
 	postgres2 "github.com/OpenDeskViewer/platform/api/internal/postgres"
 	"github.com/OpenDeskViewer/platform/api/internal/rustdeskapi"
 	"github.com/OpenDeskViewer/platform/api/internal/telemetry"
+	"github.com/OpenDeskViewer/platform/api/internal/viewer"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 )
@@ -170,14 +171,35 @@ func main() {
 	// configured the client secret, and the two routes that need it answer 503
 	// naming what is missing: an API that refused to start because accounts
 	// cannot be created would take the whole fleet down for a portal feature.
-	accountProvisioner := identity.NewKeycloakAdmin(
-		cfg.KeycloakURL, cfg.KeycloakRealm, cfg.KeycloakClient, cfg.KeycloakSecret)
-	if accountProvisioner == nil {
+	//
+	// The nil has to stay an untyped one: a nil *KeycloakAdmin stored in the
+	// interface compares unequal to nil, and the handlers would call it.
+	var accountProvisioner identity.AccountProvisioner
+	if keycloak := identity.NewKeycloakAdmin(
+		cfg.KeycloakURL, cfg.KeycloakRealm, cfg.KeycloakClient, cfg.KeycloakSecret); keycloak != nil {
+		keycloak.RequireMFA = cfg.RequireMFA
+		accountProvisioner = keycloak
+	} else {
 		log.Warn().Msg("Keycloak admin credentials are not configured; creating and removing user accounts from the portal is disabled")
 	}
 
+	// Remote view in the browser: the API carries the stream between a signed-in
+	// technician's browser and the device they were authorised for.
+	viewerSessions := viewer.New(pgPool, accessResolver, auditService, devicePasswords, viewer.Options{
+		Dialer: viewer.Dialer{
+			RendezvousURL: cfg.ViewerRendezvousURL,
+			RelayURL:      cfg.ViewerRelayURL,
+			ServerKey:     cfg.RustdeskPublicKey,
+			Timeout:       20 * time.Second,
+		},
+		MaxSession:     time.Duration(cfg.ViewerMaxSessionMinutes) * time.Minute,
+		MaxPerUser:     cfg.ViewerMaxSessionsPerUser,
+		AllowedOrigins: cfg.CORSEOrigins,
+	})
+	go viewerSessions.Run(context.Background())
+
 	// apiv1 handler for our REST API
-	apiv1Handler := apiv1.NewHandler(pgPool, fleetService, accessResolver, auditService, cfg, devicePasswords, accountProvisioner)
+	apiv1Handler := apiv1.NewHandler(pgPool, fleetService, accessResolver, auditService, cfg, devicePasswords, accountProvisioner, viewerSessions, authService)
 
 	// Device credentials. This is what makes /api/heartbeat mean something: a
 	// device proves who it is instead of asserting it.
@@ -211,10 +233,16 @@ func main() {
 	// 15-second WriteTimeout on purpose, so a handler that runs long loses to
 	// its own deadline and gets to write an error, rather than to the socket
 	// deadline, which just closes the connection.
-	public := httpx.NewRouter(
+	//
+	// base sits underneath for the one route those two limits would break: a
+	// viewer stream stays open for hours and carries video. It has its own
+	// message and duration limits, in internal/viewer.
+	base := httpx.NewRouter(
 		httpx.RequestIDMiddleware(),
 		httpx.LoggerMiddleware(),
 		httpx.RecoveryMiddleware(),
+	)
+	public := base.Group(
 		httpx.CORSMiddleware(cfg.CORSEOrigins),
 		httpx.MaxBodyMiddleware(1<<20),
 		httpx.TimeoutMiddleware(10*time.Second),
@@ -245,6 +273,21 @@ func main() {
 	signIn := public.Group(signInLimit)
 	telemetry := public.Group(telemetryLimit)
 	protected := public.Group(userLimit, httpx.JWTMiddleware(jwtValidator, authService))
+	// keyed also accepts API keys. Everything registered on it says what a key
+	// may do there: the apiv1 table with Route.Keys, anything else by being
+	// wrapped in apiv1.AllowKeys.
+	keyed := public.Group(userLimit, httpx.APIMiddleware(jwtValidator, authService, authService))
+
+	// Authenticated by a single-use ticket rather than the JWT middleware; see
+	// viewer.HandleStream. The limit is on opening streams, not on their traffic.
+	streams := base.Group(httpx.RateLimitMiddleware(httpx.NewRateLimiter(60, 20)))
+	streams.HandleFunc("GET /api/v1/viewer-sessions/{id}/stream", viewerSessions.HandleStream)
+
+	// Caddy asks this about every request to the dashboards, and one page of
+	// theirs is a hundred requests, so it is limited separately. It is
+	// authenticated by the cookie; see apiv1.HandleStatisticsAuth.
+	public.Group(httpx.RateLimitMiddleware(httpx.NewRateLimiter(3000, 1000))).
+		HandleFunc("GET /api/statistics/auth", apiv1Handler.HandleStatisticsAuth)
 
 	// Sign-in: a token cannot be required to obtain a token.
 	signIn.HandleFunc("/api/login-options", rustdeskHandlers.HandleLoginOptions)
@@ -313,15 +356,24 @@ func main() {
 	protected.HandleFunc("/api/users", usersHandler.HandleUsers)
 
 	// Audit endpoints
-	protected.HandleFunc("/api/audit/conn", auditHandler.HandleAuditConn)
-	protected.HandleFunc("/api/audit/file", auditHandler.HandleAuditFile)
+	//
+	// The first two are shared: a person reports with their token, and an
+	// enrolled device reports what happened on it with its own credential.
+	// "public" adds nothing to either, so each keeps its own limit.
+	audited := func(path string, device, user http.HandlerFunc) {
+		public.Handle(path, rustdeskapi.ByDeviceCredential(
+			telemetryLimit(device), userLimit(httpx.JWTMiddleware(jwtValidator, authService)(user))))
+	}
+	audited("/api/audit/conn", rustdeskHandlers.HandleDeviceAuditConn, auditHandler.HandleAuditConn)
+	audited("/api/audit/file", rustdeskHandlers.HandleDeviceAuditFile, auditHandler.HandleAuditFile)
+	telemetry.HandleFunc("/api/audit/alarm", rustdeskHandlers.HandleDeviceAuditAlarm)
 	protected.HandleFunc("/api/audit", auditHandler.HandleAuditNote)
 
 	// apiv1 owns its own route table so it can be asserted on in a test. Every
 	// pattern there names its method, because /api/v1/devices/{id} carries
 	// three verbs and registering a bare pattern twice panics ServeMux at
 	// startup rather than failing a single request.
-	apiv1Handler.Register(protected)
+	apiv1Handler.Register(keyed)
 
 	// Device deployment endpoints
 	protected.HandleFunc("/api/devices/deploy", auditHandler.HandleDevicesDeploy)
@@ -337,8 +389,8 @@ func main() {
 	// definition of who may issue a token.
 	protected.HandleFunc("/api/enrollment-tokens", enrollmentHandler.HandleEnrollmentTokens)
 	protected.HandleFunc("/api/enrollment-tokens/{id}", enrollmentHandler.HandleEnrollmentToken)
-	protected.HandleFunc("/api/v1/enrollment-tokens", enrollmentHandler.HandleEnrollmentTokens)
-	protected.HandleFunc("/api/v1/enrollment-tokens/{id}", enrollmentHandler.HandleEnrollmentToken)
+	keyed.HandleFunc("/api/v1/enrollment-tokens", apiv1.AllowKeys(enrollmentHandler.HandleEnrollmentTokens))
+	keyed.HandleFunc("/api/v1/enrollment-tokens/{id}", apiv1.AllowKeys(enrollmentHandler.HandleEnrollmentToken))
 
 	// The approver's side of registration by link.
 	protected.HandleFunc("/api/v1/device-claims/{code}", claimHandler.HandleGet)
@@ -348,7 +400,7 @@ func main() {
 	addr := fmt.Sprintf("%s:%d", cfg.APIHost, cfg.APIPort)
 	server := &http.Server{
 		Addr:         addr,
-		Handler:      public,
+		Handler:      base,
 		ReadTimeout:  15 * time.Second,
 		WriteTimeout: 15 * time.Second,
 		IdleTimeout:  60 * time.Second,

@@ -272,7 +272,15 @@ func (v *JWTValidator) ValidateToken(ctx context.Context, tokenString string) (*
 		return nil, fmt.Errorf("token has no subject")
 	}
 
+	// A token that does not say when it was issued reads as issued at the epoch,
+	// so it is refused for anybody whose sessions have been revoked.
+	var issuedAt int64
+	if claims.IssuedAt != nil {
+		issuedAt = claims.IssuedAt.Unix()
+	}
+
 	return &identity.JWTClaims{
+		IssuedAt:          issuedAt,
 		Subject:           claims.Subject,
 		Audience:          strings.Join(claims.Audience, ","),
 		Expiry:            claims.ExpiresAt.Unix(),

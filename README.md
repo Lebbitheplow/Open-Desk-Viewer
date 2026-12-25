@@ -195,7 +195,7 @@ docker compose logs -f api
 `hbbs` generates a keypair on first run. The clients need the public half, and so does the API:
 
 ```bash
-docker compose exec hbbs cat /data/id_ed25519.pub
+docker compose logs hbbs | grep Key
 ```
 
 Put that value in `RUSTDESK_PUBLIC_KEY` in `.env`, then:

@@ -26,10 +26,21 @@ type Device struct {
 	CustomerName *string    `json:"customer_name,omitempty"`
 	LocationID   *uuid.UUID `json:"location_id,omitempty"`
 	LocationName *string    `json:"location_name,omitempty"`
-	ClientVer    *string    `json:"client_version,omitempty"`
-	SerialNumber *string    `json:"serial_number,omitempty"`
-	CreatedAt    time.Time  `json:"created_at"`
-	UpdatedAt    time.Time  `json:"updated_at"`
+	// Who to ask for and where the machine is. A technician reads these to
+	// confirm they have the right device before connecting to it.
+	CustomerCode    *string `json:"customer_code,omitempty"`
+	ContactName     *string `json:"contact_name,omitempty"`
+	ContactEmail    *string `json:"contact_email,omitempty"`
+	ContactPhone    *string `json:"contact_phone,omitempty"`
+	CustomerAddress *string `json:"customer_address,omitempty"`
+	LocationAddress *string `json:"location_address,omitempty"`
+	ClientVer       *string `json:"client_version,omitempty"`
+	SerialNumber    *string `json:"serial_number,omitempty"`
+	// Absent for a device that does not report its setup, which is every
+	// desktop client.
+	Readiness *Readiness `json:"readiness,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+	UpdatedAt time.Time  `json:"updated_at"`
 }
 
 // DeviceDetail adds the things only the detail page needs.
@@ -60,26 +71,34 @@ type GroupSummary struct {
 const deviceColumns = `
 	d.id, d.rustdesk_id, d.name, d.hostname, d.os, d.state, d.connectivity,
 	d.last_seen_at, d.customer_id, c.name, d.location_id, l.name,
-	d.client_version, d.serial_number, d.created_at, d.updated_at`
+	c.code, c.contact_name, c.contact_email, c.contact_phone, c.address, l.address,
+	d.client_version, d.serial_number, d.created_at, d.updated_at,` + readinessColumns
 
 const deviceJoins = `
 	FROM devices d
 	LEFT JOIN customers c ON c.id = d.customer_id
-	LEFT JOIN locations l ON l.id = d.location_id`
+	LEFT JOIN locations l ON l.id = d.location_id
+	LEFT JOIN device_readiness rd ON rd.device_id = d.id`
 
 func scanDevice(row interface{ Scan(...any) error }) (Device, error) {
 	var d Device
-	err := row.Scan(
+	var readiness readinessRow
+	err := row.Scan(append([]any{
 		&d.ID, &d.RustdeskID, &d.Name, &d.Hostname, &d.OS, &d.State, &d.Connectivity,
 		&d.LastSeenAt, &d.CustomerID, &d.CustomerName, &d.LocationID, &d.LocationName,
+		&d.CustomerCode, &d.ContactName, &d.ContactEmail, &d.ContactPhone, &d.CustomerAddress, &d.LocationAddress,
 		&d.ClientVer, &d.SerialNumber, &d.CreatedAt, &d.UpdatedAt,
-	)
+	}, readiness.targets()...)...)
+	d.Readiness = readiness.value()
 	return d, err
 }
 
 // HandleDevices serves GET /api/v1/devices.
 //
-// Filters: q (name, hostname or serial), serial (exact), state, customer, group.
+// Filters: q (anything known about the device or its customer; see search.go),
+// serial and rustdesk_id (exact), state, connectivity, setup (ready or incomplete), customer,
+// group. sort=online puts the
+// devices that can be connected to now first.
 // A technician sees only what access.Resolver grants them, which is the same
 // rule /api/peers applies, not a second one. An administrator, a manager and a
 // Read Only auditor see the fleet.
@@ -107,16 +126,14 @@ func (h *Handler) HandleDevices(w http.ResponseWriter, r *http.Request) {
 		conditions = append(conditions, fmt.Sprintf(clause, len(args)))
 	}
 
-	if q := strings.TrimSpace(query.Get("q")); q != "" {
-		// One argument, three columns: the trigram indexes on devices.name and
-		// devices.hostname exist for exactly this. serial_number has no trigram
-		// index, deliberately: a serial is searched whole, which is what the
-		// `serial` parameter below is for, and this substring match is the
-		// convenience case over a column that is short and rarely non-null.
-		args = append(args, "%"+q+"%")
-		conditions = append(conditions, fmt.Sprintf(
-			"(d.name ILIKE $%d OR d.hostname ILIKE $%d OR d.serial_number ILIKE $%d)",
-			len(args), len(args), len(args)))
+	for _, term := range searchTerms(query.Get("q")) {
+		args = append(args, term.pattern)
+		clause := deviceSearchClause(len(args))
+		if term.digits != "" {
+			args = append(args, term.digits)
+			clause = "(" + clause + " OR " + phoneSearchClause(len(args)) + ")"
+		}
+		conditions = append(conditions, clause)
 	}
 	// Exact serial lookup. This is the route an external system takes: it knows
 	// a serial or an asset tag and needs the device id before it can PATCH a
@@ -124,8 +141,24 @@ func (h *Handler) HandleDevices(w http.ResponseWriter, r *http.Request) {
 	if serial := strings.TrimSpace(query.Get("serial")); serial != "" {
 		add("d.serial_number = $%d", serial)
 	}
+	if id := strings.TrimSpace(query.Get("rustdesk_id")); id != "" {
+		add("d.rustdesk_id = $%d", compactID(id))
+	}
 	if state := strings.TrimSpace(query.Get("state")); state != "" {
 		add("d.state = $%d", state)
+	}
+	if connectivity := strings.TrimSpace(query.Get("connectivity")); connectivity != "" {
+		add("d.connectivity = $%d", connectivity)
+	}
+	switch strings.TrimSpace(query.Get("setup")) {
+	case "":
+	case "ready":
+		conditions = append(conditions, "rd.unattended_ready")
+	case "incomplete":
+		conditions = append(conditions, "NOT rd.unattended_ready")
+	default:
+		writeJSONError(w, http.StatusBadRequest, "setup must be ready or incomplete")
+		return
 	}
 	if customer := strings.TrimSpace(query.Get("customer")); customer != "" {
 		customerID, err := uuid.Parse(customer)
@@ -171,10 +204,15 @@ func (h *Handler) HandleDevices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	order := ""
+	if query.Get("sort") == "online" {
+		order = "(d.connectivity = 'ONLINE') DESC, "
+	}
+
 	args = append(args, p.PageSize, p.Offset)
 	rows, err := h.db.Query(r.Context(),
 		`SELECT `+deviceColumns+deviceJoins+where+
-			fmt.Sprintf(" ORDER BY d.name ASC, d.id ASC LIMIT $%d OFFSET $%d", len(args)-1, len(args)),
+			fmt.Sprintf(" ORDER BY "+order+"d.name ASC, d.id ASC LIMIT $%d OFFSET $%d", len(args)-1, len(args)),
 		args...)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to list devices")
@@ -292,7 +330,9 @@ func (h *Handler) authoriseDevice(w http.ResponseWriter, r *http.Request, device
 }
 
 // authoriseDeviceView is the read-shaped question: may this caller look at the
-// device's record. It admits everyone authoriseDevice does, plus Read Only.
+// device's record. It admits everyone authoriseDevice does, plus whoever sees the
+// whole fleet, and those in any state: an administrator who disables a device
+// has to be able to open it again to enable it.
 //
 // The two are separate functions rather than a boolean argument because the
 // difference between them is the difference between reading a row and being
@@ -310,16 +350,16 @@ func (h *Handler) authoriseDeviceView(w http.ResponseWriter, r *http.Request, de
 		return 0, false
 	}
 	if !canAccess {
-		readOnly, err := h.access.HasRole(r.Context(), user.ID, RoleReadOnly)
+		wholeFleet, err := h.seesWholeFleet(r.Context(), user.ID)
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "failed to check device access")
 			return 0, false
 		}
-		if !readOnly {
+		if !wholeFleet {
 			writeJSONError(w, http.StatusForbidden, "not authorised for this device")
 			return 0, false
 		}
-		// A Read Only caller still only sees devices that exist. Without this a
+		// Such a caller still only sees devices that exist. Without this a
 		// probe for random uuids would answer 200 with an empty body rather
 		// than 403, which is a different oracle from the one above but an
 		// oracle all the same.
@@ -335,82 +375,6 @@ func (h *Handler) authoriseDeviceView(w http.ResponseWriter, r *http.Request, de
 		}
 	}
 	return user.ID, true
-}
-
-// HandleDeviceUpdate serves PATCH /api/v1/devices/{id}: rename, and move to a
-// different customer or location.
-func (h *Handler) HandleDeviceUpdate(w http.ResponseWriter, r *http.Request) {
-	user, ok := h.admin(w, r)
-	if !ok {
-		return
-	}
-	deviceID, ok := pathUUID(w, r, "id")
-	if !ok {
-		return
-	}
-
-	var req struct {
-		Name       *string `json:"name"`
-		CustomerID *string `json:"customer_id"`
-		LocationID *string `json:"location_id"`
-	}
-	if !decodeBody(w, r, &req) {
-		return
-	}
-
-	// COALESCE leaves an omitted field untouched, so a PATCH that sends only a
-	// name cannot blank the customer.
-	var customerID, locationID *uuid.UUID
-	if req.CustomerID != nil {
-		parsed, err := parseOptionalUUID(*req.CustomerID)
-		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid customer_id")
-			return
-		}
-		customerID = parsed
-	}
-	if req.LocationID != nil {
-		parsed, err := parseOptionalUUID(*req.LocationID)
-		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid location_id")
-			return
-		}
-		locationID = parsed
-	}
-
-	tag, err := h.db.Exec(r.Context(), `
-		UPDATE devices
-		SET name        = COALESCE($2, name),
-		    customer_id = CASE WHEN $3::boolean THEN $4::uuid ELSE customer_id END,
-		    location_id = CASE WHEN $5::boolean THEN $6::uuid ELSE location_id END,
-		    updated_at  = now()
-		WHERE id = $1`,
-		deviceID, req.Name,
-		req.CustomerID != nil, customerID,
-		req.LocationID != nil, locationID)
-	if err != nil {
-		dbError(w, err, "failed to update device")
-		return
-	}
-	if tag.RowsAffected() == 0 {
-		writeJSONError(w, http.StatusNotFound, "device not found")
-		return
-	}
-
-	h.record(r.Context(), audit.Event{
-		Type:        "device.updated",
-		ActorID:     user.ID,
-		Resource:    "device",
-		ResourceID:  deviceID.String(),
-		Description: "Device updated",
-		Metadata: map[string]any{
-			"name":        req.Name,
-			"customer_id": req.CustomerID,
-			"location_id": req.LocationID,
-		},
-	})
-
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"success": true})
 }
 
 func parseOptionalUUID(raw string) (*uuid.UUID, error) {

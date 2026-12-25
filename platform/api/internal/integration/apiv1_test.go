@@ -18,6 +18,7 @@ import (
 	"github.com/OpenDeskViewer/platform/api/internal/httpx"
 	"github.com/OpenDeskViewer/platform/api/internal/identity"
 	"github.com/OpenDeskViewer/platform/api/internal/rustdeskapi"
+	"github.com/OpenDeskViewer/platform/api/internal/viewer"
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 )
@@ -46,6 +47,44 @@ type fakeAccounts struct {
 	deleted   []string
 	createErr error
 	deleteErr error
+
+	// calls lists the account controls asked for, as "<control> <subject>".
+	calls      []string
+	controlErr error
+}
+
+func (a *fakeAccounts) control(name, subject string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.calls = append(a.calls, name+" "+subject)
+	return a.controlErr
+}
+
+func (a *fakeAccounts) AccountStatus(_ context.Context, subject string) (identity.AccountStatus, error) {
+	return identity.AccountStatus{Enabled: true, MFAEnabled: true}, a.control("status", subject)
+}
+
+func (a *fakeAccounts) SetEnabled(_ context.Context, subject string, enabled bool) error {
+	if enabled {
+		return a.control("enable", subject)
+	}
+	return a.control("disable", subject)
+}
+
+func (a *fakeAccounts) ResetPassword(_ context.Context, subject string) (string, error) {
+	return "temporary-value", a.control("reset-password", subject)
+}
+
+func (a *fakeAccounts) ResetMFA(_ context.Context, subject string) error {
+	return a.control("reset-mfa", subject)
+}
+
+func (a *fakeAccounts) SignOut(_ context.Context, subject string) error {
+	return a.control("sign-out", subject)
+}
+
+func (a *fakeAccounts) Unlock(_ context.Context, subject string) error {
+	return a.control("unlock", subject)
 }
 
 func newFakeAccounts() *fakeAccounts {
@@ -94,6 +133,8 @@ func newV1Server(t *testing.T, f *fixture, userID int64) *v1Server {
 		AuditRetentionDays:        90,
 		DeviceStaleAfterSeconds:   300,
 		DeviceOfflineAfterSeconds: 600,
+		JWTSecret:                 strings.Repeat("s", 64),
+		StatisticsEnabled:         true,
 	}
 
 	authService := identity.NewAuthService(f.db, "")
@@ -107,15 +148,17 @@ func newV1Server(t *testing.T, f *fixture, userID int64) *v1Server {
 	}
 
 	accounts := newFakeAccounts()
-	handler := apiv1.NewHandler(f.db, fleet.NewService(f.db, cfg), newResolver(f), audit.New(f.db), cfg, newDevicePasswords(t, f), accounts)
+	sessions := newViewerService(t, f, viewer.Dialer{})
+	handler := apiv1.NewHandler(f.db, fleet.NewService(f.db, cfg), newResolver(f), audit.New(f.db), cfg, newDevicePasswords(t, f), accounts, sessions, authService)
 
 	public := httpx.NewRouter(
 		httpx.RequestIDMiddleware(),
 		httpx.RecoveryMiddleware(),
 		httpx.ContextMiddleware(),
 	)
-	protected := public.Group(httpx.JWTMiddleware(rejectingValidator{}, authService))
+	protected := public.Group(httpx.APIMiddleware(rejectingValidator{}, authService, authService))
 	handler.Register(protected)
+	public.HandleFunc("GET /api/statistics/auth", handler.HandleStatisticsAuth)
 
 	return &v1Server{router: public, token: token, accounts: accounts}
 }

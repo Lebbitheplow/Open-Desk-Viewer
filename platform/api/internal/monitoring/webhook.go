@@ -60,6 +60,21 @@ type pendingDelivery struct {
 	attempts  int
 }
 
+// NewWebhookClient is the client deliveries go out on.
+//
+// It does not follow redirects. A target has to be https because the payload
+// names devices and customers, and a receiver answering with a redirect to an
+// http address, or to a host on this network, would undo that check after it
+// was made. A redirect is reported as a failed delivery, which names the fix.
+func NewWebhookClient() *http.Client {
+	return &http.Client{
+		Timeout: deliveryTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
 // DeliverPending sends everything due and returns how many were delivered.
 //
 // Claiming is the first thing it does, in the same statement that selects, so

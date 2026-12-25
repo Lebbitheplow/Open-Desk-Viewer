@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, type ReactNode } from 'react';
 import { useAuth } from 'react-oidc-context';
 import { setTokenSource } from '../lib/api';
 import { returnHereState } from './config';
@@ -15,8 +15,10 @@ export function RequireAuth({ children }: { children: ReactNode }) {
   const auth = useAuth();
 
   // The API client asks for a token per request, so it always sees the current
-  // one rather than whatever was current when the app mounted.
-  useEffect(() => {
+  // one rather than whatever was current when the app mounted. A layout effect,
+  // because a child's effects run before its parent's: with a plain one, a page
+  // reloaded while signed in sent its first requests without a token.
+  useLayoutEffect(() => {
     setTokenSource(() => auth.user?.access_token);
   }, [auth.user]);
 
@@ -30,7 +32,9 @@ export function RequireAuth({ children }: { children: ReactNode }) {
     return <FullPageMessage title="Signing in" detail="Talking to the identity provider." />;
   }
 
-  if (auth.error) {
+  // A failed renewal is not a failed sign-in: the token in hand is still good,
+  // and replacing the page would cut off a live remote session.
+  if (auth.error && !auth.isAuthenticated) {
     return (
       <FullPageMessage
         title="Sign-in failed"

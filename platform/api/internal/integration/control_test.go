@@ -324,3 +324,50 @@ func TestDisconnectForAnUnknownDeviceIsRefused(t *testing.T) {
 		t.Errorf("expected 403 for an unknown device id, got %d: %s", w.Code, w.Body.String())
 	}
 }
+
+// The portal reads a device's settings, changes one and sends them all back.
+// Enrollment seeds a key the endpoint used to refuse, so on every enrolled
+// device that was a 400 and no setting could be changed.
+func TestSettingsOfAnEnrolledDeviceCanBeChanged(t *testing.T) {
+	f := newFixture(t)
+	devices := newDeviceServer(t, f)
+	portal := newV1Server(t, f, f.adminID)
+	const id = "760000009"
+	secret, deviceID := enrollDevice(t, f, devices, id)
+	path := "/api/v1/devices/" + deviceID.String() + "/strategy"
+
+	var current struct {
+		Options    map[string]string `json:"config_options"`
+		ModifiedAt int64             `json:"modified_at"`
+	}
+	if err := json.Unmarshal(portal.do(t, http.MethodGet, path, "").Body.Bytes(), &current); err != nil {
+		t.Fatal(err)
+	}
+	if len(current.Options) == 0 {
+		t.Fatal("enrollment seeded nothing, so this proves nothing")
+	}
+
+	// Twice, faster than the clock the version is taken from.
+	for _, value := range []string{"Y", "N"} {
+		current.Options["enable-clipboard"] = value
+		body, _ := json.Marshal(map[string]any{"config_options": current.Options})
+		before := current.ModifiedAt
+		w := portal.do(t, http.MethodPut, path, string(body))
+		if w.Code != http.StatusOK {
+			t.Fatalf("saving the settings got %d: %s", w.Code, w.Body.String())
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &current); err != nil {
+			t.Fatal(err)
+		}
+		if current.ModifiedAt <= before {
+			t.Errorf("the version went from %d to %d, so the device would not apply it", before, current.ModifiedAt)
+		}
+	}
+
+	hb := decodeJSON(t, devices.postAs(t, secret, "/api/heartbeat", fmt.Sprintf(`{"id":%q,"modified_at":1}`, id)))
+	strategy, _ := hb["strategy"].(map[string]any)
+	options, _ := strategy["config_options"].(map[string]any)
+	if options["enable-clipboard"] != "N" || options["enable-keyboard"] != "Y" {
+		t.Errorf("the device was sent %v", options)
+	}
+}

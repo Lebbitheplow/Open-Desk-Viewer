@@ -12,6 +12,7 @@ import (
 	"github.com/OpenDeskViewer/platform/api/internal/httpx"
 	"github.com/OpenDeskViewer/platform/api/internal/identity"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/rs/zerolog/log"
 )
 
@@ -178,6 +179,9 @@ func (h *Handler) HandleCreateUser(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, "unknown role: "+role)
 			return
 		}
+		if role == identity.RoleAdministrator && !h.requireAdministrator(w, r, actor) {
+			return
+		}
 	}
 
 	// Checked before Keycloak is touched, so the common mistake -- inviting
@@ -339,6 +343,10 @@ func (h *Handler) HandleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !h.mayManageUser(w, r, actor, userID) {
+		return
+	}
+
 	// Locking yourself out is a support call, not a feature.
 	if req.Active != nil && !*req.Active && userID == actor.ID {
 		writeJSONError(w, http.StatusBadRequest, "you cannot deactivate your own account")
@@ -367,6 +375,25 @@ func (h *Handler) HandleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		var err error
 		if reachable, err = h.devicesReachableByUser(r.Context(), userID); err != nil {
 			dbError(w, err, "failed to read the devices this user can reach")
+			return
+		}
+	}
+
+	// Letting somebody back in is done with the identity provider first, so a
+	// failure there is reported rather than leaving an account that looks active
+	// and cannot sign in. Shutting somebody out is the other way round: the local
+	// flag takes effect on their next request, and must not wait on anything.
+	var subject string
+	if err := h.db.QueryRow(r.Context(),
+		`SELECT keycloak_subject FROM users WHERE id = $1 AND email NOT LIKE '%@service-account.invalid'`,
+		userID).Scan(&subject); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		dbError(w, err, "failed to read user")
+		return
+	}
+	hasAccount := subject != "" && h.accounts != nil
+	if req.Active != nil && *req.Active && hasAccount {
+		if err := h.accounts.SetEnabled(r.Context(), subject, true); err != nil && !errors.Is(err, identity.ErrAccountMissing) {
+			h.accountError(w, err, "the identity provider refused to enable the account")
 			return
 		}
 	}
@@ -412,6 +439,18 @@ func (h *Handler) HandleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	// item 3.3 closed for support-group membership, and it is closed the same
 	// way.
 	if deactivating {
+		h.endSessions(r.Context(), actor.ID, userID)
+		if hasAccount {
+			// Best effort by design: the account is already refused by this API.
+			// What this adds is that Keycloak stops accepting the sign-in too.
+			if err := errors.Join(
+				h.accounts.SetEnabled(r.Context(), subject, false),
+				h.accounts.SignOut(r.Context(), subject),
+			); err != nil && !errors.Is(err, identity.ErrAccountMissing) {
+				log.Error().Err(err).Int64("user_id", userID).
+					Msg("the user is deactivated here but their identity provider account could not be disabled")
+			}
+		}
 		h.rotateForAccessChange(r.Context(), actor.ID, reachable,
 			"user deactivated", "user", strconv.FormatInt(userID, 10))
 	}
@@ -438,6 +477,10 @@ func (h *Handler) HandleDeleteUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if userID == actor.ID {
 		writeJSONError(w, http.StatusBadRequest, "you cannot remove your own account")
+		return
+	}
+
+	if !h.mayManageUser(w, r, actor, userID) {
 		return
 	}
 
@@ -483,6 +526,10 @@ func (h *Handler) HandleDeleteUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+
+	// The row cascades to their sessions, and a stream whose row has gone is
+	// closed, but this way it is recorded as having been ended by somebody.
+	h.endSessions(r.Context(), actor.ID, userID)
 
 	// audit_events deliberately outlives the rows it names (item 3.5): migration
 	// 000006 dropped its foreign keys to make it append-only, so "who did this"
@@ -561,6 +608,13 @@ func (h *Handler) HandleGrantRole(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "role is required")
 		return
 	}
+	// Without this a Support Manager could make themselves an Administrator.
+	if role == identity.RoleAdministrator && !h.requireAdministrator(w, r, actor) {
+		return
+	}
+	if !h.mayManageUser(w, r, actor, userID) {
+		return
+	}
 
 	// Resolving the role by name in the insert means an unknown role inserts
 	// nothing rather than creating one by accident.
@@ -624,6 +678,9 @@ func (h *Handler) HandleRevokeRole(w http.ResponseWriter, r *http.Request) {
 	if userID == actor.ID &&
 		(role == identity.RoleAdministrator || role == identity.RoleSupportManager) {
 		writeJSONError(w, http.StatusBadRequest, "you cannot revoke your own administrative role")
+		return
+	}
+	if !h.mayManageUser(w, r, actor, userID) {
 		return
 	}
 

@@ -1,4 +1,6 @@
 import type { ReactNode } from 'react';
+import { useAuth } from 'react-oidc-context';
+import { returnHereState } from '../auth/config';
 import { ApiError } from '../lib/api';
 
 export function PageHeader({
@@ -16,7 +18,7 @@ export function PageHeader({
         <h1 className="text-2xl font-semibold text-gray-900">{title}</h1>
         {description && <p className="mt-1 text-sm text-gray-500">{description}</p>}
       </div>
-      {action}
+      {action && <div className="shrink-0">{action}</div>}
     </div>
   );
 }
@@ -52,6 +54,7 @@ export function Spinner({ label = 'Loading' }: { label?: string }) {
  * outage, so it says so rather than showing the same "something went wrong".
  */
 export function ErrorNotice({ error }: { error: unknown }) {
+  if (error instanceof ApiError && error.status === 401) return <SignedOut />;
   const forbidden = error instanceof ApiError && error.status === 403;
   const message =
     error instanceof Error ? error.message : 'The request failed for an unknown reason.';
@@ -62,6 +65,28 @@ export function ErrorNotice({ error }: { error: unknown }) {
         {forbidden ? 'You do not have access to this' : 'Could not load this page'}
       </h2>
       <p className="mt-1 text-sm text-red-700">{message}</p>
+    </div>
+  );
+}
+
+/**
+ * The API refuses a sign-in that was ended elsewhere: signed out everywhere, a
+ * password reset, an account deactivated. Offered rather than done, because an
+ * account the API will never accept would otherwise go round in circles.
+ */
+function SignedOut() {
+  const auth = useAuth();
+  return (
+    <div role="alert" className="rounded-md border border-amber-200 bg-amber-50 p-4">
+      <h2 className="text-sm font-medium text-amber-900">You have been signed out</h2>
+      <p className="mt-1 text-sm text-amber-800">Sign in again to continue where you were.</p>
+      <button
+        type="button"
+        onClick={() => void auth.signinRedirect({ state: returnHereState() })}
+        className="mt-3 rounded-md bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-500"
+      >
+        Sign in again
+      </button>
     </div>
   );
 }
@@ -118,6 +143,9 @@ const stateStyles: Record<string, string> = {
   OFFLINE: 'bg-gray-100 text-gray-700',
   UNKNOWN: 'bg-gray-100 text-gray-700',
   DISABLED: 'bg-red-100 text-red-800',
+  Delivered: 'bg-green-100 text-green-800',
+  Waiting: 'bg-amber-100 text-amber-800',
+  Failed: 'bg-red-100 text-red-800',
 };
 
 export function Badge({ value }: { value: string }) {

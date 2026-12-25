@@ -194,46 +194,43 @@ func TestAnAdministratorCannotRevokeTheirOwnAdministratorRole(t *testing.T) {
 	}
 }
 
-// The self guard is not the invariant that matters. A Support Manager also
-// passes the administration gate, so the three routes that can leave a
-// deployment with nobody able to administer it are checked from that direction:
-// somebody who is not the last administrator removing the one who is.
-func TestTheLastAdministratorCannotBeRemovedByAnybody(t *testing.T) {
+// A Support Manager passes the administration gate, so without a second check
+// they could take over the deployment through its accounts: make themselves an
+// Administrator, or reset an administrator's password and sign in as them.
+func TestASupportManagerCannotTouchAdministrators(t *testing.T) {
 	f := newFixture(t)
-
 	managerID := f.newUser(t, "sub-manager", "manager@example.com", identity.RoleSupportManager)
 	manager := newV1Server(t, f, managerID)
 
-	user := fmt.Sprintf("/api/v1/users/%d", f.adminID)
+	admin := fmt.Sprintf("/api/v1/users/%d", f.adminID)
+	self := fmt.Sprintf("/api/v1/users/%d", managerID)
 
-	t.Run("revoke", func(t *testing.T) {
-		if w := manager.do(t, http.MethodDelete, user+"/roles/Administrator", ""); w.Code != http.StatusBadRequest {
-			t.Errorf("revoking the last Administrator got %d, want 400: %s", w.Code, w.Body.String())
-		}
-	})
-	t.Run("deactivate", func(t *testing.T) {
-		if w := manager.do(t, http.MethodPatch, user, `{"active":false}`); w.Code != http.StatusBadRequest {
-			t.Errorf("deactivating the last administrator got %d, want 400: %s", w.Code, w.Body.String())
-		}
-	})
-	t.Run("delete", func(t *testing.T) {
-		if w := manager.do(t, http.MethodDelete, user, ""); w.Code != http.StatusBadRequest {
-			t.Errorf("removing the last administrator got %d, want 400: %s", w.Code, w.Body.String())
-		}
-	})
+	for _, tc := range []struct{ name, method, path, body string }{
+		{"grant themselves Administrator", http.MethodPost, self + "/roles", `{"role":"Administrator"}`},
+		{"create an administrator", http.MethodPost, "/api/v1/users", `{"email":"new@example.com","role":"Administrator"}`},
+		{"revoke an administrator's role", http.MethodDelete, admin + "/roles/Administrator", ""},
+		{"grant an administrator a role", http.MethodPost, admin + "/roles", `{"role":"Technician"}`},
+		{"deactivate an administrator", http.MethodPatch, admin, `{"active":false}`},
+		{"delete an administrator", http.MethodDelete, admin, ""},
+		{"reset an administrator's password", http.MethodPost, admin + "/reset-password", ""},
+		{"reset an administrator's second factor", http.MethodPost, admin + "/reset-mfa", ""},
+		{"sign an administrator out", http.MethodPost, admin + "/sign-out", ""},
+		{"unlock an administrator", http.MethodPost, admin + "/unlock", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if w := manager.do(t, tc.method, tc.path, tc.body); w.Code != http.StatusForbidden {
+				t.Errorf("got %d, want 403: %s", w.Code, w.Body.String())
+			}
+		})
+	}
+	if len(manager.accounts.calls) != 0 || len(manager.accounts.created) != 0 {
+		t.Errorf("the identity provider was asked to act on a refused request: %v %v", manager.accounts.calls, manager.accounts.created)
+	}
 
-	// And the guard is not simply "never touch an administrator": with a second
-	// one in place the same call goes through.
-	second := f.newUser(t, "sub-admin2", "admin2@example.com", identity.RoleAdministrator)
-	if w := manager.do(t, http.MethodDelete, user, ""); w.Code != http.StatusOK {
-		t.Fatalf("removing an administrator while another remains got %d, want 200: %s", w.Code, w.Body.String())
-	}
-	var left int64
-	if err := f.db.QueryRow(context.Background(), `SELECT COUNT(*) FROM users WHERE id = $1`, second).Scan(&left); err != nil {
-		t.Fatalf("failed to count: %v", err)
-	}
-	if left != 1 {
-		t.Error("the second administrator went missing")
+	// The gate is about administrators, not about management.
+	tech := fmt.Sprintf("/api/v1/users/%d", f.tech1ID)
+	if w := manager.do(t, http.MethodPost, tech+"/reset-password", ""); w.Code != http.StatusOK {
+		t.Errorf("a manager resetting a technician's password got %d: %s", w.Code, w.Body.String())
 	}
 }
 

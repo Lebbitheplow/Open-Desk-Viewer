@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthProvider } from 'react-oidc-context';
@@ -19,6 +20,14 @@ import EnrollmentTokens from './pages/EnrollmentTokens';
 import ClaimDevice from './pages/ClaimDevice';
 import AuditLog from './pages/AuditLog';
 import Settings from './pages/Settings';
+import Sessions from './pages/Sessions';
+import Account from './pages/Account';
+import Alerts from './pages/Alerts';
+import Reports from './pages/Reports';
+
+// Loaded when it is needed: it carries the device protocol and its cryptography,
+// which no other page uses.
+const Connect = lazy(() => import('./pages/Connect'));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -49,9 +58,23 @@ export function AppRoutes() {
         <Route path="/enrollment-tokens" element={<EnrollmentTokens />} />
         <Route path="/claim" element={<ClaimDevice />} />
         <Route path="/claim/:code" element={<ClaimDevice />} />
+        <Route path="/sessions" element={<Sessions />} />
+        <Route path="/account" element={<Account />} />
+        <Route path="/alerts" element={<Alerts />} />
+        <Route path="/reports" element={<Reports />} />
         <Route path="/audit" element={<AuditLog />} />
         <Route path="/settings" element={<Settings />} />
       </Route>
+      <Route
+        path="/connect/:deviceId"
+        element={
+          <ErrorBoundary where="remote screen">
+            <Suspense fallback={<p className="p-8 text-sm text-gray-500">Loading...</p>}>
+              <Connect />
+            </Suspense>
+          </ErrorBoundary>
+        }
+      />
       {/* The identity provider returns here, and the user is loaded a moment
           before onSigninCallback moves the URL to where sign-in started. Left
           to the catch-all, that moment redirected to "/" after the move and

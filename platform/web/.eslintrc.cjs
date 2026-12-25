@@ -31,7 +31,7 @@ module.exports = {
     'plugin:@typescript-eslint/recommended-requiring-type-checking',
     'plugin:react-hooks/recommended',
   ],
-  ignorePatterns: ['dist', 'node_modules', '.eslintrc.cjs'],
+  ignorePatterns: ['src/viewer/message_pb.ts', 'dist', 'node_modules', '.eslintrc.cjs'],
   rules: {
     // Vite's fast refresh only works when a module exports components alone.
     // A warning rather than an error: it is a development-experience rule, and

@@ -1,236 +1,38 @@
 // The typed client for /api/v1.
-//
-// These types mirror internal/apiv1's Go structs. openapi.yaml carries the same
-// surface and is the written contract; this file is what the pages compile
-// against.
 
-export interface Paginated<T> {
-  total: number;
-  current: number;
-  pageSize: number;
-  totalPages: number;
-  data: T[];
-}
+import type {
+  AccountStatus,
+  ApiKey,
+  AuditEvent,
+  ConnectivityEvent,
+  Customer,
+  CustomerInput,
+  Dashboard,
+  Device,
+  DeviceClaim,
+  DeviceDetail,
+  DeviceGroup,
+  DeviceObservation,
+  DevicePassword,
+  DeviceQuery,
+  DeviceStrategy,
+  EnrollmentToken,
+  LiveSession,
+  Location,
+  Me,
+  NotificationDelivery,
+  NotificationTarget,
+  Paginated,
+  Report,
+  ReportName,
+  Session,
+  Settings,
+  SupportGroup,
+  User,
+  ViewerTicket,
+} from './types';
 
-export interface Device {
-  id: string;
-  rustdesk_id: string;
-  name: string;
-  hostname?: string;
-  os?: string;
-  state: string;
-  connectivity: string;
-  last_seen_at?: string;
-  customer_id?: string;
-  customer_name?: string;
-  location_id?: string;
-  location_name?: string;
-  client_version?: string;
-  serial_number?: string;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface GroupSummary {
-  id: string;
-  name: string;
-}
-
-export interface Sysinfo {
-  cpu?: string;
-  memory?: string;
-  disk?: string;
-  network?: string[];
-  software?: string[];
-  collected_at: string;
-}
-
-export interface DeviceDetail extends Device {
-  groups: GroupSummary[];
-  sysinfo?: Sysinfo;
-}
-
-/**
- * The platform-managed connection password for one device.
- *
- * `applied` is the field that keeps the screen honest. A rotation changes the
- * platform's copy at once and reaches the device on its next heartbeat, so
- * until the device confirms the version the machine is still accepting the
- * previous password.
- */
-export interface DevicePassword {
-  password: string;
-  version: number;
-  applied_version: number | null;
-  applied: boolean;
-  applied_at: string | null;
-  rotated_at: string;
-  delivered_at_heartbeat: boolean;
-}
-
-export interface Customer {
-  id: string;
-  code: string;
-  name: string;
-  external_id?: string;
-  description?: string;
-  device_count: number;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface Location {
-  id: string;
-  customer_id: string;
-  name: string;
-  external_id?: string;
-  address?: string;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface DeviceGroup {
-  id: string;
-  name: string;
-  parent_id?: string;
-  member_count: number;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface Technician {
-  id: number;
-  email: string;
-  display_name: string;
-  active: boolean;
-}
-
-export interface SupportGroup {
-  id: string;
-  name: string;
-  description?: string;
-  technicians?: Technician[];
-  device_groups?: GroupSummary[];
-  member_count: number;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface User {
-  id: number;
-  keycloak_subject: string;
-  email: string;
-  display_name: string;
-  active: boolean;
-  roles: string[];
-  support_groups?: GroupSummary[];
-  last_login?: string;
-  created_at: string;
-}
-
-export interface Session {
-  id: string;
-  device_id?: string;
-  device_name?: string;
-  user_id?: number;
-  user_email?: string;
-  start_time: string;
-  end_time?: string;
-  duration_seconds?: number;
-  status: string;
-  connected_from?: string;
-  note: string;
-}
-
-export interface AuditEvent {
-  id: string;
-  event_type: string;
-  user_id?: number;
-  user_email?: string;
-  device_id?: string;
-  device_name?: string;
-  customer_id?: string;
-  customer_name?: string;
-  support_group_id?: string;
-  description?: string;
-  metadata?: Record<string, unknown>;
-  created_at: string;
-}
-
-export interface Stats {
-  total_devices: number;
-  discovered_devices: number;
-  active_devices: number;
-  stale_devices: number;
-  offline_devices: number;
-  online_now: number;
-  total_customers: number;
-  total_technicians: number;
-  connections_24h: number;
-}
-
-export interface Dashboard {
-  stats: Stats;
-  recent_connections: Session[];
-}
-
-export interface Settings {
-  address_book_max_peers: number;
-  audit_retention_days: number;
-  device_stale_after_seconds: number;
-  device_offline_after_seconds: number;
-  editable: boolean;
-  /**
-   * Every role this deployment has, read from the roles table.
-   *
-   * The user screen used to hardcode ['Administrator', 'Manager', 'Technician'].
-   * "Manager" is not a role that exists -- the seeded one is "Support Manager" --
-   * so granting it always failed, and "Read Only" could not be granted at all
-   * because it was never offered.
-   */
-  roles: string[];
-  /** The signed-in user's own roles, so the portal can hide what would 403. */
-  caller_roles: string[];
-}
-
-export interface EnrollmentToken {
-  id: string;
-  prefix: string;
-  token?: string;
-  customer_id: string;
-  max_uses: number;
-  uses: number;
-  expires_at: string;
-  created_at: string;
-  revoked_at?: string;
-}
-
-/**
- * A device waiting to be registered by link. Everything describing the device
- * is what the device said about itself, so it is shown to help the approver
- * recognise it, not as proof of identity.
- */
-export interface DeviceClaim {
-  id: string;
-  code: string;
-  status: 'pending' | 'approved' | 'denied' | 'consumed' | 'expired';
-  rustdesk_id: string;
-  hostname: string;
-  os: string;
-  serial: string;
-  client_ip: string;
-  expires_at: string;
-  created_at: string;
-}
-
-export interface DeviceQuery {
-  q?: string;
-  state?: string;
-  customer?: string;
-  group?: string;
-  current?: number;
-  pageSize?: number;
-}
+export type * from './types';
 
 /** The API returns {"error": "..."} on every failure path, so surface that. */
 export class ApiError extends Error {
@@ -270,7 +72,8 @@ function query(params: Record<string, string | number | undefined>): string {
 export class ApiClient {
   constructor(private readonly baseUrl: string) {}
 
-  private async request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+  /** send makes the request and turns any refusal into an ApiError. */
+  private async send(endpoint: string, options: RequestInit = {}): Promise<Response> {
     const headers = new Headers(options.headers);
     headers.set('Content-Type', 'application/json');
 
@@ -298,7 +101,11 @@ export class ApiClient {
       }
       throw new ApiError(response.status, message);
     }
+    return response;
+  }
 
+  private async request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+    const response = await this.send(endpoint, options);
     if (response.status === 204) return undefined as T;
     // The cast is the one unchecked assumption in this client: nothing at
     // runtime proves the body matches T. It is written out rather than hidden
@@ -319,7 +126,7 @@ export class ApiClient {
   getDeviceSessions = (id: string, current = 1, pageSize = 20) =>
     this.request<Paginated<Session>>(`/devices/${id}/sessions${query({ current, pageSize })}`);
 
-  updateDevice = (id: string, body: { name?: string; customer_id?: string; location_id?: string }) =>
+  updateDevice = (id: string, body: { name?: string; customer_id?: string; location_id?: string; state?: string }) =>
     this.request<{ success: boolean }>(`/devices/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(body),
@@ -343,6 +150,19 @@ export class ApiClient {
   connectDevice = (id: string) =>
     this.request<{ uri: string; rustdesk_id: string }>(`/devices/${id}/connect`, { method: 'POST' });
 
+  /** Ends every connection to the device, whether it came from the browser or not. */
+  disconnectDevice = (id: string) =>
+    this.request<{ queued: number; browser_sessions_ended: number }>(`/devices/${id}/disconnect`, {
+      method: 'POST',
+    });
+
+  /** Ends one connection made with the RustDesk client. The device hears of it on its next heartbeat. */
+  disconnectConnection = (deviceId: string, connId: number) =>
+    this.request<{ queued: number }>(`/devices/${deviceId}/disconnect`, {
+      method: 'POST',
+      body: JSON.stringify({ conn_ids: [connId] }),
+    });
+
   deleteDevice = (id: string) =>
     this.request<{ success: boolean }>(`/devices/${id}`, { method: 'DELETE' });
 
@@ -358,15 +178,15 @@ export class ApiClient {
     this.request<DevicePassword>(`/devices/${id}/password/rotate`, { method: 'POST' });
 
   // Customers -------------------------------------------------------------
-  getCustomers = (current = 1, pageSize = 20) =>
-    this.request<Paginated<Customer>>(`/customers${query({ current, pageSize })}`);
+  getCustomers = (current = 1, pageSize = 20, q?: string) =>
+    this.request<Paginated<Customer>>(`/customers${query({ q, current, pageSize })}`);
 
   getCustomer = (id: string) => this.request<Customer>(`/customers/${id}`);
 
-  createCustomer = (body: { code: string; name: string; external_id?: string; description?: string }) =>
+  createCustomer = (body: CustomerInput) =>
     this.request<Customer>('/customers', { method: 'POST', body: JSON.stringify(body) });
 
-  updateCustomer = (id: string, body: Partial<{ code: string; name: string; description: string }>) =>
+  updateCustomer = (id: string, body: Partial<CustomerInput>) =>
     this.request<Customer>(`/customers/${id}`, { method: 'PATCH', body: JSON.stringify(body) });
 
   deleteCustomer = (id: string) =>
@@ -487,6 +307,61 @@ export class ApiClient {
   revokeRole = (id: number, role: string) =>
     this.request<{ success: boolean }>(`/users/${id}/roles/${role}`, { method: 'DELETE' });
 
+  // The sign-in account behind a user --------------------------------------
+  getAccount = (id: number) => this.request<AccountStatus>(`/users/${id}/account`);
+
+  resetPassword = (id: number) =>
+    this.request<{ temporary_password: string }>(`/users/${id}/reset-password`, { method: 'POST' });
+
+  resetMfa = (id: number) =>
+    this.request<{ success: boolean }>(`/users/${id}/reset-mfa`, { method: 'POST' });
+
+  unlockUser = (id: number) =>
+    this.request<{ success: boolean }>(`/users/${id}/unlock`, { method: 'POST' });
+
+  signOutUser = (id: number) =>
+    this.request<{ success: boolean }>(`/users/${id}/sign-out`, { method: 'POST' });
+
+  // The caller ------------------------------------------------------------
+  getMe = () => this.request<Me>('/me');
+
+  // Connections made in the browser ----------------------------------------
+  createViewerSession = (deviceId: string, viewOnly: boolean) =>
+    this.request<ViewerTicket>(`/devices/${deviceId}/viewer-sessions`, {
+      method: 'POST',
+      body: JSON.stringify({ view_only: viewOnly }),
+    });
+
+  /** Where the stream for a ticket is, on whichever origin serves the API. */
+  viewerStreamUrl = (ticket: ViewerTicket) => {
+    const url = new URL(ticket.stream_path, new URL(this.baseUrl, window.location.href));
+    url.protocol = url.protocol === 'http:' ? 'ws:' : 'wss:';
+    return url.toString();
+  };
+
+  getViewerSessions = (current = 1, pageSize = 50) =>
+    this.request<Paginated<LiveSession>>(`/viewer-sessions${query({ current, pageSize })}`);
+
+  terminateViewerSession = (id: string) =>
+    this.request<{ success: boolean }>(`/viewer-sessions/${id}/terminate`, { method: 'POST' });
+
+  setViewerSessionNote = (id: string, note: string) =>
+    this.request<{ success: boolean }>(`/viewer-sessions/${id}/note`, {
+      method: 'PUT',
+      body: JSON.stringify({ note }),
+    });
+
+  /**
+   * Answers the device's login challenge with the managed password, which never
+   * leaves the server. `applied` is false while the device has yet to confirm
+   * the current password, so a refusal can be explained.
+   */
+  getLoginProof = (id: string, salt: string, challenge: string) =>
+    this.request<{ proof: string; applied: boolean }>(`/viewer-sessions/${id}/login-proof`, {
+      method: 'POST',
+      body: JSON.stringify({ salt, challenge }),
+    });
+
   // Enrollment tokens -----------------------------------------------------
   getEnrollmentTokens = (customerId?: string) =>
     this.request<Paginated<EnrollmentToken>>(`/enrollment-tokens${query({ customer: customerId })}`);
@@ -548,8 +423,81 @@ export class ApiClient {
     } = {},
   ) => this.request<Paginated<Session>>(`/audit/sessions${query({ ...params })}`);
 
+  // Monitoring and alerts --------------------------------------------------
+  getDeviceConnectivity = (id: string, current = 1, pageSize = 10) =>
+    this.request<Paginated<ConnectivityEvent>>(
+      `/devices/${id}/connectivity${query({ current, pageSize })}`,
+    );
+
+  getConnectivityEvents = (
+    params: { connectivity?: string; since?: string; current?: number; pageSize?: number } = {},
+  ) => this.request<Paginated<ConnectivityEvent>>(`/monitoring/events${query({ ...params })}`);
+
+  getDeviceObservations = (current = 1, pageSize = 25) =>
+    this.request<Paginated<DeviceObservation>>(`/device-observations${query({ current, pageSize })}`);
+
+  getNotificationTargets = () =>
+    this.request<{ data: NotificationTarget[]; total: number }>('/notification-targets');
+
+  createNotificationTarget = (body: {
+    name: string;
+    url: string;
+    secret?: string;
+    event_types: string[];
+  }) =>
+    this.request<{ id: string }>('/notification-targets', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+
+  updateNotificationTarget = (id: string, body: { enabled?: boolean; event_types?: string[] }) =>
+    this.request<{ enabled: boolean }>(`/notification-targets/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+
+  testNotificationTarget = (id: string) =>
+    this.request<{ queued: boolean }>(`/notification-targets/${id}/test`, { method: 'POST' });
+
+  deleteNotificationTarget = (id: string) =>
+    this.request<{ success: boolean }>(`/notification-targets/${id}`, { method: 'DELETE' });
+
+  getNotificationDeliveries = (state?: string, current = 1, pageSize = 25) =>
+    this.request<Paginated<NotificationDelivery>>(
+      `/notification-deliveries${query({ state, current, pageSize })}`,
+    );
+
+  // Settings pushed to a device --------------------------------------------
+  getDeviceStrategy = (id: string) => this.request<DeviceStrategy>(`/devices/${id}/strategy`);
+
+  setDeviceStrategy = (id: string, options: Record<string, string>) =>
+    this.request<DeviceStrategy>(`/devices/${id}/strategy`, {
+      method: 'PUT',
+      body: JSON.stringify({ config_options: options }),
+    });
+
+  // Reports ---------------------------------------------------------------
+  getReport = (name: ReportName, params: { from?: string; to?: string } = {}) =>
+    this.request<Report>(`/reports/${name}${query({ ...params })}`);
+
+  /** The same report as a file. Fetched rather than linked to, because a link carries no token. */
+  downloadReport = async (name: ReportName, params: { from?: string; to?: string } = {}) =>
+    (await this.send(`/reports/${name}${query({ ...params, format: 'csv' })}`)).blob();
+
+  /** Lets this browser into the statistics dashboards, and says where they are. */
+  openStatistics = () => this.request<{ url: string }>('/statistics/session');
+
   // Settings --------------------------------------------------------------
   getSettings = () => this.request<Settings>('/settings');
+
+  // API keys --------------------------------------------------------------
+  getApiKeys = () => this.request<{ data: ApiKey[]; total: number }>('/api-keys');
+
+  createApiKey = (body: { name: string; can_write: boolean; expires_in_days?: number }) =>
+    this.request<{ id: string; key: string }>('/api-keys', { method: 'POST', body: JSON.stringify(body) });
+
+  revokeApiKey = (id: string) =>
+    this.request<{ success: boolean }>(`/api-keys/${id}`, { method: 'DELETE' });
 }
 
 export const apiClient = new ApiClient(API_BASE_URL);

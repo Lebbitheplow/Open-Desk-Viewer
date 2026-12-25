@@ -22,6 +22,7 @@ import Settings from './Settings';
 // regardless of what the API said.
 beforeEach(() => {
   vi.restoreAllMocks();
+  vi.spyOn(apiClient, 'getDeviceConnectivity').mockResolvedValue(fx.page([]));
 });
 
 describe('Dashboard', () => {
@@ -90,6 +91,7 @@ describe('Devices', () => {
   });
 
   it('offers a claim action only for a discovered device', async () => {
+    vi.spyOn(apiClient, 'getMe').mockResolvedValue(fx.administrator);
     vi.spyOn(apiClient, 'getDevices').mockResolvedValue(fx.page([fx.device, fx.discoveredDevice]));
     vi.spyOn(apiClient, 'getCustomers').mockResolvedValue(fx.page([fx.customer]));
 
@@ -97,7 +99,7 @@ describe('Devices', () => {
     await screen.findByText('unclaimed-01');
 
     // One claim button for the one DISCOVERED device.
-    expect(screen.getAllByRole('button', { name: 'Claim' })).toHaveLength(1);
+    expect(await screen.findAllByRole('button', { name: 'Claim' })).toHaveLength(1);
   });
 
   it('reports a forbidden list as an access problem', async () => {

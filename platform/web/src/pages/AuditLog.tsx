@@ -10,11 +10,13 @@ import {
   Pagination,
   Spinner,
 } from '../components/ui';
-import { formatDate } from '../lib/format';
+import { formatDate, sessionParty } from '../lib/format';
+import { useMe } from '../lib/useMe';
 
 type Tab = 'sessions' | 'events';
 
 export default function AuditLog() {
+  const { can } = useMe();
   const [tab, setTab] = useState<Tab>('sessions');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
@@ -43,15 +45,17 @@ export default function AuditLog() {
           >
             Connections
           </button>
-          <button
-            type="button"
-            onClick={() => changeTab('events')}
-            className={`px-3 py-2 text-sm font-medium ${
-              tab === 'events' ? 'bg-indigo-600 text-white' : 'text-gray-700'
-            }`}
-          >
-            Changes
-          </button>
+          {can('view_fleet') && (
+            <button
+              type="button"
+              onClick={() => changeTab('events')}
+              className={`px-3 py-2 text-sm font-medium ${
+                tab === 'events' ? 'bg-indigo-600 text-white' : 'text-gray-700'
+              }`}
+            >
+              Changes
+            </button>
+          )}
         </div>
         <label className="text-sm">
           <span className="mb-1 block text-gray-600">From</span>
@@ -135,14 +139,14 @@ function SessionsTable({
           <tbody className="divide-y divide-gray-100">
             {data.data.map((session) => (
               <tr key={session.id}>
-                <td className="px-4 py-2 text-gray-900">{session.device_name ?? '—'}</td>
-                <td className="px-4 py-2 text-gray-700">{session.user_email ?? '—'}</td>
+                <td className="px-4 py-2 text-gray-900">{session.device_name ?? '-'}</td>
+                <td className="px-4 py-2 text-gray-700">{sessionParty(session)}</td>
                 <td className="px-4 py-2 text-gray-500">{formatDate(session.start_time)}</td>
                 <td className="px-4 py-2 text-gray-500">{formatDate(session.end_time)}</td>
                 <td className="px-4 py-2">
                   <Badge value={session.status} />
                 </td>
-                <td className="px-4 py-2 text-gray-700">{session.note || '—'}</td>
+                <td className="px-4 py-2 text-gray-700">{session.note || '-'}</td>
               </tr>
             ))}
           </tbody>
@@ -204,11 +208,16 @@ function EventsTable({
               <tr key={event.id}>
                 <td className="px-4 py-2 text-gray-500">{formatDate(event.created_at)}</td>
                 <td className="px-4 py-2 font-mono text-xs text-gray-700">{event.event_type}</td>
-                <td className="px-4 py-2 text-gray-700">{event.user_email ?? 'system'}</td>
                 <td className="px-4 py-2 text-gray-700">
-                  {event.device_name ?? event.customer_name ?? '—'}
+                  {event.user_email ?? 'system'}
+                  {typeof event.metadata?.api_key === 'string' && (
+                    <p className="text-xs text-gray-500">with API key {event.metadata.api_key}</p>
+                  )}
                 </td>
-                <td className="px-4 py-2 text-gray-700">{event.description ?? '—'}</td>
+                <td className="px-4 py-2 text-gray-700">
+                  {event.device_name ?? event.customer_name ?? '-'}
+                </td>
+                <td className="px-4 py-2 text-gray-700">{event.description ?? '-'}</td>
               </tr>
             ))}
           </tbody>

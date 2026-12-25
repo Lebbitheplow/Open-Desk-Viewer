@@ -36,9 +36,11 @@
   # injected at runtime. Scripts get no such exemption, which is what makes the
   # policy worth having.
   #
+  # Grafana is left out for the same reason and sends its own policy.
+  #
   # frame-ancestors 'none' and X-Frame-Options both appear on purpose: the CSP
   # directive is what modern browsers honour, the header is what older ones do.
-  @notkeycloak not path /realms/* /resources/* /js/*
+  @notkeycloak not path /realms/* /resources/* /js/* /grafana /grafana/*
   header @notkeycloak Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
 
   # Keycloak. The portal's issuer is https://${PUBLIC_HOST}/realms/<realm>, so
@@ -53,6 +55,21 @@
   reverse_proxy @keycloak http://keycloak:8080 {
     header_up Host {host}
     header_up X-Real-IP {remote_host}
+  }
+
+  # Statistics. Grafana trusts these two headers for who somebody is, so any the
+  # browser sent are removed first, and it is reachable only through here. A
+  # refusal from the API is answered instead of the page.
+  redir /grafana /grafana/
+  route /grafana/* {
+    request_header -X-WEBAUTH-USER
+    request_header -X-WEBAUTH-ROLE
+    forward_auth http://api:8000 {
+      uri /api/statistics/auth
+      header_up X-Real-IP {remote_host}
+      copy_headers X-WEBAUTH-USER X-WEBAUTH-ROLE
+    }
+    reverse_proxy http://grafana:3000
   }
 
   # API gateway for /api/v1/* (our REST API) - must come before /api*

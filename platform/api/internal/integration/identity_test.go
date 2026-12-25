@@ -2,7 +2,9 @@ package integration
 
 import (
 	"context"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/OpenDeskViewer/platform/api/internal/identity"
@@ -302,5 +304,34 @@ func TestATokenWithNoEmailAndNoServiceAccountIsStillRefused(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("a token with no email and no service-account username was provisioned")
+	}
+}
+
+// The portal opens with several requests at once. On somebody's very first
+// sign-in every one of them finds no user, and each has to come back signed in,
+// with the role, rather than all but one being refused.
+func TestResolveUserHandlesAFirstSignInThatArrivesTwice(t *testing.T) {
+	f := newFixture(t)
+	svc := identity.NewAuthService(f.db, "")
+
+	for round := range 10 {
+		claims := &identity.JWTClaims{
+			Subject: fmt.Sprintf("sub-race-%d", round),
+			Email:   fmt.Sprintf("race-%d@example.com", round),
+		}
+		var wg sync.WaitGroup
+		for range 6 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				user, err := svc.ResolveUser(context.Background(), claims)
+				if err != nil {
+					t.Errorf("a concurrent first sign-in was refused: %v", err)
+				} else if len(user.Roles) != 1 {
+					t.Errorf("a concurrent first sign-in came back with roles %+v", user.Roles)
+				}
+			}()
+		}
+		wg.Wait()
 	}
 }

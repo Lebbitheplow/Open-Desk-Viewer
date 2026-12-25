@@ -310,3 +310,16 @@ func TestGetUserFromContextWithOtherValues(t *testing.T) {
 		t.Error("expected user to be nil")
 	}
 }
+
+// A route that was never opened to API keys refuses them without looking them
+// up, so nothing about the key is learned from the answer.
+func TestJWTMiddlewareRefusesAPIKeys(t *testing.T) {
+	handler := newTestMiddleware(t, stubValidator{}, &stubDirectory{user: activeUser()})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/peers", nil)
+	req.Header.Set("Authorization", "Bearer "+identity.APIKeyPrefix+"anything")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+
+	assertErrorResponse(t, w, http.StatusForbidden, "API keys are not accepted here")
+}

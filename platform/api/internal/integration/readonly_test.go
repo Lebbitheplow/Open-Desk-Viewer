@@ -83,7 +83,7 @@ func TestReadOnlyCannotWriteAnything(t *testing.T) {
 	before := snapshot(t, f)
 
 	mutating := 0
-	for _, route := range apiv1.NewHandler(nil, nil, nil, nil, nil, nil, nil).Routes() {
+	for _, route := range apiv1.NewHandler(nil, nil, nil, nil, nil, nil, nil, nil, nil).Routes() {
 		if !route.Mutating {
 			continue
 		}
@@ -218,12 +218,20 @@ func mutatingBody(pattern string) string {
 		return `{"user_id":1}`
 	case strings.HasSuffix(pattern, "/roles"):
 		return `{"role":"Administrator"}`
+	case strings.HasSuffix(pattern, "/login-proof"):
+		return `{"salt":"s","challenge":"c"}`
+	case strings.HasSuffix(pattern, "/note"):
+		return `{"note":"Injected"}`
 	case strings.HasSuffix(pattern, "/strategy"):
 		return `{"config_options":{"enable-audio":"N"}}`
 	case strings.HasSuffix(pattern, "/disconnect"):
 		return `{"conn_ids":[7]}`
 	case strings.HasSuffix(pattern, "/claim"), strings.HasSuffix(pattern, "/reassign"):
 		return `{"customer_id":"00000000-0000-0000-0000-000000000001"}`
+	case strings.HasSuffix(pattern, "/api-keys"):
+		return `{"name":"Injected","can_write":true}`
+	case strings.HasSuffix(pattern, "/notification-targets"):
+		return `{"name":"Injected","url":"https://attacker.example/hook"}`
 	case strings.HasPrefix(pattern, "PATCH"):
 		return `{"name":"Renamed"}`
 	default:

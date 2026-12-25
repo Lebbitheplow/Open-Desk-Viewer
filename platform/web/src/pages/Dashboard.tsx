@@ -10,7 +10,7 @@ import {
   Spinner,
   StatTile,
 } from '../components/ui';
-import { formatDate } from '../lib/format';
+import { formatDate, sessionParty } from '../lib/format';
 
 export default function Dashboard() {
   const { data, isLoading, error } = useQuery({
@@ -34,10 +34,21 @@ export default function Dashboard() {
         <StatTile label="Awaiting claim" value={stats.discovered_devices} />
         <StatTile label="Connections (24h)" value={stats.connections_24h} />
         <StatTile label="Active" value={stats.active_devices} />
-        <StatTile label="Stale" value={stats.stale_devices} />
+        <StatTile label="Offline" value={stats.offline_devices} />
         <StatTile label="Customers" value={stats.total_customers} />
         <StatTile label="Technicians" value={stats.total_technicians} />
       </dl>
+
+      {stats.setup_incomplete > 0 && (
+        <p role="status" className="mt-6 rounded-md border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+          {stats.setup_incomplete === 1
+            ? '1 device is missing a permission it needs for unattended access.'
+            : `${stats.setup_incomplete} devices are missing a permission they need for unattended access.`}{' '}
+          <Link to="/devices?setup=incomplete" className="font-medium underline">
+            Show them
+          </Link>
+        </p>
+      )}
 
       <Card className="mt-8">
         <div className="border-b border-gray-200 px-4 py-4">
@@ -67,10 +78,10 @@ export default function Dashboard() {
                         {session.device_name ?? session.device_id}
                       </Link>
                     ) : (
-                      '—'
+                      '-'
                     )}
                   </td>
-                  <td className="px-4 py-2 text-gray-700">{session.user_email ?? '—'}</td>
+                  <td className="px-4 py-2 text-gray-700">{sessionParty(session)}</td>
                   <td className="px-4 py-2 text-gray-500">{formatDate(session.start_time)}</td>
                   <td className="px-4 py-2">
                     <Badge value={session.status} />

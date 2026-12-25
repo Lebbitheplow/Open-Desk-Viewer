@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/OpenDeskViewer/platform/api/internal/httpx"
+	"github.com/OpenDeskViewer/platform/api/internal/monitoring"
 	"github.com/google/uuid"
 )
 
@@ -20,9 +21,12 @@ type Stats struct {
 	StaleDevices      int64 `json:"stale_devices"`
 	OfflineDevices    int64 `json:"offline_devices"`
 	OnlineNow         int64 `json:"online_now"`
-	TotalCustomers    int64 `json:"total_customers"`
-	TotalTechnicians  int64 `json:"total_technicians"`
-	Connections24h    int64 `json:"connections_24h"`
+	// SetupIncomplete counts devices that report a missing permission, not
+	// devices that report nothing.
+	SetupIncomplete  int64 `json:"setup_incomplete"`
+	TotalCustomers   int64 `json:"total_customers"`
+	TotalTechnicians int64 `json:"total_technicians"`
+	Connections24h   int64 `json:"connections_24h"`
 }
 
 // DashboardResponse is what GET /api/v1/stats/dashboard returns.
@@ -73,12 +77,14 @@ func (h *Handler) HandleStatsDashboard(w http.ResponseWriter, r *http.Request) {
 			COUNT(*) FILTER (WHERE state = 'ACTIVE'),
 			COUNT(*) FILTER (WHERE connectivity = 'STALE'),
 			COUNT(*) FILTER (WHERE connectivity = 'OFFLINE'),
-			COUNT(*) FILTER (WHERE connectivity = 'ONLINE')
+			COUNT(*) FILTER (WHERE connectivity = 'ONLINE'),
+			COUNT(*) FILTER (WHERE NOT rd.unattended_ready)
 		FROM devices
+		LEFT JOIN device_readiness rd ON rd.device_id = devices.id
 		WHERE $1::boolean OR id = ANY($2::uuid[])`,
 		unscoped, scope).
 		Scan(&stats.TotalDevices, &stats.DiscoveredDevices, &stats.ActiveDevices,
-			&stats.StaleDevices, &stats.OfflineDevices, &stats.OnlineNow)
+			&stats.StaleDevices, &stats.OfflineDevices, &stats.OnlineNow, &stats.SetupIncomplete)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to count devices")
 		return
@@ -177,6 +183,9 @@ func (h *Handler) HandleSettings(w http.ResponseWriter, r *http.Request) {
 		"device_stale_after_seconds":   h.cfg.DeviceStaleAfterSeconds,
 		"device_offline_after_seconds": h.cfg.DeviceOfflineAfterSeconds,
 		"editable":                     false,
+		"client_download_url":          h.cfg.ClientDownloadURL,
+		"statistics":                   h.cfg.StatisticsEnabled,
+		"notification_events":          monitoring.Subscribable,
 		"roles":                        roles,
 		// So the portal can hide controls it knows will 403. The API refuses
 		// regardless; this only stops the screen offering a button that cannot

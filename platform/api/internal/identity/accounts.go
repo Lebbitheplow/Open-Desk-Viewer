@@ -37,6 +37,23 @@ type AccountProvisioner interface {
 	// DeleteAccount removes the account. An account that is already gone is not
 	// an error: the local row is what the caller is really removing.
 	DeleteAccount(ctx context.Context, subject string) error
+
+	// The rest are the controls an administrator has over an account that
+	// exists. Each returns ErrAccountMissing for a subject the identity provider
+	// does not know. They are implemented in account_controls.go.
+
+	// AccountStatus reports how the account can currently sign in.
+	AccountStatus(ctx context.Context, subject string) (AccountStatus, error)
+	// SetEnabled allows or refuses sign-in.
+	SetEnabled(ctx context.Context, subject string, enabled bool) error
+	// ResetPassword replaces the password with a temporary one, returned once.
+	ResetPassword(ctx context.Context, subject string) (string, error)
+	// ResetMFA removes the second factor and requires a new one.
+	ResetMFA(ctx context.Context, subject string) error
+	// SignOut ends every session the account holds with the identity provider.
+	SignOut(ctx context.Context, subject string) error
+	// Unlock clears a temporary lock from failed sign-ins.
+	Unlock(ctx context.Context, subject string) error
 }
 
 // Account is what CreateAccount managed to create.
@@ -66,6 +83,9 @@ type KeycloakAdmin struct {
 	clientID     string
 	clientSecret string
 	http         *http.Client
+
+	// RequireMFA makes a new account enrol a second factor on first sign-in.
+	RequireMFA bool
 
 	mu      sync.Mutex
 	token   string
@@ -100,6 +120,11 @@ func (k *KeycloakAdmin) CreateAccount(ctx context.Context, email, displayName st
 		return Account{}, err
 	}
 
+	actions := []string{actionUpdatePassword}
+	if k.RequireMFA {
+		actions = append(actions, actionConfigureTOTP)
+	}
+
 	first, last := splitName(displayName)
 	body, err := json.Marshal(map[string]any{
 		"username":      email,
@@ -111,7 +136,7 @@ func (k *KeycloakAdmin) CreateAccount(ctx context.Context, email, displayName st
 		// The password is temporary in Keycloak's own sense: the account cannot
 		// complete a sign-in without replacing it, so the value handed to the
 		// administrator is not a lasting credential.
-		"requiredActions": []string{"UPDATE_PASSWORD"},
+		"requiredActions": actions,
 		"credentials": []map[string]any{{
 			"type":      "password",
 			"value":     temporary,

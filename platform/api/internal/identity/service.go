@@ -31,8 +31,14 @@ type User struct {
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 	LastLogin       *time.Time
-	Roles           []Role
-	SupportGroups   []uuid.UUID
+	// SessionsRevokedAt is when this person was last signed out everywhere. A
+	// token issued at or before it is refused however long it has left.
+	SessionsRevokedAt *time.Time
+	Roles             []Role
+	SupportGroups     []uuid.UUID
+	// APIKey is set when the request was made with a key acting for this
+	// person rather than by them.
+	APIKey *APIKey
 }
 
 // Role represents a system role
@@ -77,7 +83,7 @@ func NewAuthService(db *postgres.Pool, bootstrapAdminEmail string) *AuthService 
 // populated user and which returns a half-populated one.
 const userSelect = `
 	SELECT u.id, u.keycloak_subject, u.email, u.display_name, u.active,
-	       u.created_at, u.updated_at, u.last_login,
+	       u.created_at, u.updated_at, u.last_login, u.sessions_revoked_at,
 	       COALESCE(
 	           (SELECT array_agg(usg.support_group_id)
 	            FROM user_support_groups usg
@@ -93,7 +99,7 @@ func (s *AuthService) loadUser(ctx context.Context, clause string, args ...any) 
 	var u User
 	err := s.db.QueryRow(ctx, userSelect+"\n"+clause, args...).Scan(
 		&u.ID, &u.KeycloakSubject, &u.Email, &u.DisplayName,
-		&u.Active, &u.CreatedAt, &u.UpdatedAt, &u.LastLogin, &u.SupportGroups,
+		&u.Active, &u.CreatedAt, &u.UpdatedAt, &u.LastLogin, &u.SessionsRevokedAt, &u.SupportGroups,
 	)
 	if err != nil {
 		return nil, err
@@ -219,6 +225,7 @@ type JWTClaims struct {
 	Subject           string
 	Audience          string
 	Expiry            int64
+	IssuedAt          int64
 	Issuer            string
 	Email             string
 	PreferredUsername string

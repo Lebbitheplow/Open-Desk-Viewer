@@ -1,3 +1,4 @@
+import { Fragment } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useParams, Link } from 'react-router-dom';
 import { apiClient, type DevicePassword } from '../lib/api';
@@ -9,7 +10,13 @@ import {
   PageHeader,
   Spinner,
 } from '../components/ui';
-import { formatDate } from '../lib/format';
+import { ConnectActions } from '../components/ConnectActions';
+import { ConnectivityHistory } from '../components/ConnectivityHistory';
+import { DeviceManagement } from '../components/DeviceManagement';
+import { DeviceSettings } from '../components/DeviceSettings';
+import { SetupCard } from '../components/Readiness';
+import { formatDate, formatDuration, sessionParty } from '../lib/format';
+import { useMe } from '../lib/useMe';
 
 /**
  * The device's platform-managed connection password.
@@ -109,6 +116,7 @@ function ConnectionPassword({ deviceId }: { deviceId: string }) {
 
 export default function DeviceDetail() {
   const { id = '' } = useParams();
+  const { can } = useMe();
 
   const device = useQuery({
     queryKey: ['device', id],
@@ -127,6 +135,12 @@ export default function DeviceDetail() {
   if (!device.data) return <EmptyState message="Device not found." />;
 
   const d = device.data;
+  const contact = [
+    ['Contact', d.contact_name],
+    ['Phone', d.contact_phone],
+    ['Email', d.contact_email],
+    ['Address', d.location_address ?? d.customer_address],
+  ].filter(([, value]) => value);
 
   return (
     <>
@@ -134,11 +148,17 @@ export default function DeviceDetail() {
         title={d.name}
         description={`RustDesk ID ${d.rustdesk_id}`}
         action={
-          <Link to="/devices" className="text-sm text-indigo-600 hover:underline">
+          <Link to="/devices" className="whitespace-nowrap text-sm text-indigo-600 hover:underline">
             Back to devices
           </Link>
         }
       />
+
+      {d.state === 'ACTIVE' && can('connect') && (
+        <div className="mb-6">
+          <ConnectActions device={d} detailed />
+        </div>
+      )}
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Card className="p-5">
@@ -153,17 +173,23 @@ export default function DeviceDetail() {
               <Badge value={d.connectivity} />
             </dd>
             <dt className="text-gray-500">Customer</dt>
-            <dd className="text-gray-900">{d.customer_name ?? '—'}</dd>
+            <dd className="text-gray-900">{d.customer_name ?? '-'}</dd>
             <dt className="text-gray-500">Location</dt>
-            <dd className="text-gray-900">{d.location_name ?? '—'}</dd>
+            <dd className="text-gray-900">{d.location_name ?? '-'}</dd>
+            {contact.map(([label, value]) => (
+              <Fragment key={label}>
+                <dt className="text-gray-500">{label}</dt>
+                <dd className="text-gray-900">{value}</dd>
+              </Fragment>
+            ))}
             <dt className="text-gray-500">Hostname</dt>
-            <dd className="text-gray-900">{d.hostname ?? '—'}</dd>
+            <dd className="text-gray-900">{d.hostname ?? '-'}</dd>
             <dt className="text-gray-500">Operating system</dt>
-            <dd className="text-gray-900">{d.os ?? '—'}</dd>
+            <dd className="text-gray-900">{d.os ?? '-'}</dd>
             <dt className="text-gray-500">Client version</dt>
-            <dd className="text-gray-900">{d.client_version ?? '—'}</dd>
+            <dd className="text-gray-900">{d.client_version ?? '-'}</dd>
             <dt className="text-gray-500">Serial number</dt>
-            <dd className="text-gray-900">{d.serial_number ?? '—'}</dd>
+            <dd className="text-gray-900">{d.serial_number ?? '-'}</dd>
             <dt className="text-gray-500">Last seen</dt>
             <dd className="text-gray-900">{formatDate(d.last_seen_at)}</dd>
           </dl>
@@ -174,11 +200,11 @@ export default function DeviceDetail() {
           {d.sysinfo ? (
             <dl className="grid grid-cols-2 gap-y-2 text-sm">
               <dt className="text-gray-500">CPU</dt>
-              <dd className="text-gray-900">{d.sysinfo.cpu ?? '—'}</dd>
+              <dd className="text-gray-900">{d.sysinfo.cpu ?? '-'}</dd>
               <dt className="text-gray-500">Memory</dt>
-              <dd className="text-gray-900">{d.sysinfo.memory ?? '—'}</dd>
+              <dd className="text-gray-900">{d.sysinfo.memory ?? '-'}</dd>
               <dt className="text-gray-500">Disk</dt>
-              <dd className="text-gray-900">{d.sysinfo.disk ?? '—'}</dd>
+              <dd className="text-gray-900">{d.sysinfo.disk ?? '-'}</dd>
               <dt className="text-gray-500">Collected</dt>
               <dd className="text-gray-900">{formatDate(d.sysinfo.collected_at)}</dd>
             </dl>
@@ -206,7 +232,10 @@ export default function DeviceDetail() {
         </Card>
       </div>
 
+      {d.readiness && <SetupCard readiness={d.readiness} />}
       <ConnectionPassword deviceId={id} />
+      {can('administer') && <DeviceManagement device={d} />}
+      {can('administer') && <DeviceSettings deviceId={id} />}
 
       <Card className="mt-6">
         <div className="border-b border-gray-200 px-4 py-4">
@@ -231,21 +260,23 @@ export default function DeviceDetail() {
               <tbody className="divide-y divide-gray-100">
                 {sessions.data.data.map((session) => (
                   <tr key={session.id}>
-                    <td className="px-4 py-2 text-gray-700">{session.user_email ?? '—'}</td>
+                    <td className="px-4 py-2 text-gray-700">{sessionParty(session)}</td>
                     <td className="px-4 py-2 text-gray-500">{formatDate(session.start_time)}</td>
                     <td className="px-4 py-2 text-gray-500">
-                      {session.duration_seconds ? `${session.duration_seconds}s` : '—'}
+                      {formatDuration(session.duration_seconds)}
                     </td>
                     <td className="px-4 py-2">
                       <Badge value={session.status} />
                     </td>
-                    <td className="px-4 py-2 text-gray-700">{session.note || '—'}</td>
+                    <td className="px-4 py-2 text-gray-700">{session.note || '-'}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           ))}
       </Card>
+
+      <ConnectivityHistory deviceId={id} />
     </>
   );
 }

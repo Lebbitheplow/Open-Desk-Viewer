@@ -123,9 +123,24 @@ func writeCSV(w http.ResponseWriter, rep report, records [][]string) {
 	out := csv.NewWriter(w)
 	_ = out.Write(rep.columns)
 	for _, record := range records {
-		_ = out.Write(record)
+		safe := make([]string, len(record))
+		for i, value := range record {
+			safe[i] = spreadsheetSafe(value)
+		}
+		_ = out.Write(safe)
 	}
 	out.Flush()
+}
+
+// spreadsheetSafe stops a value being read as a formula. A hostname is whatever
+// the device said it was, and a spreadsheet runs a cell that begins with one of
+// these on the machine of whoever opens the export. The leading apostrophe is
+// the convention for "this is text".
+func spreadsheetSafe(value string) string {
+	if value != "" && strings.ContainsRune("=+-@\t\r", rune(value[0])) {
+		return "'" + value
+	}
+	return value
 }
 
 func (h *Handler) reports() map[string]report {

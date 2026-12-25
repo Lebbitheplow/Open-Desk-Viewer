@@ -1,0 +1,758 @@
+{
+  "uid": "odv-fleet",
+  "title": "Fleet health",
+  "description": "Which devices are reachable, and which are not.",
+  "tags": [
+    "opendeskviewer"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 41,
+  "version": 1,
+  "editable": false,
+  "graphTooltip": 1,
+  "refresh": "5m",
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "annotations": {
+    "list": []
+  },
+  "links": [
+    {
+      "type": "link",
+      "title": "Portal",
+      "url": "/reports",
+      "icon": "external link",
+      "targetBlank": false
+    },
+    {
+      "type": "link",
+      "title": "Support activity",
+      "url": "/grafana/d/odv-support",
+      "icon": "dashboard",
+      "targetBlank": false,
+      "keepTime": true
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "customer",
+        "label": "Customer",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "odv"
+        },
+        "query": "SELECT customer FROM stats.devices UNION SELECT 'No customer' ORDER BY 1",
+        "definition": "SELECT customer FROM stats.devices UNION SELECT 'No customer' ORDER BY 1",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "sort": 0
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Online now",
+      "description": "Active devices that reported in the last few minutes.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "odv"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "odv"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT count(*) FILTER (WHERE connectivity = 'ONLINE') AS online FROM stats.devices WHERE state = 'ACTIVE' AND customer IN ($customer)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "0",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "value",
+        "text": {
+          "valueSize": 44
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Not reachable now",
+      "description": "Active devices that have reported before and are quiet or offline now.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "odv"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "odv"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT count(*) FILTER (WHERE connectivity <> 'ONLINE' AND last_seen_at IS NOT NULL) AS away FROM stats.devices WHERE state = 'ACTIVE' AND customer IN ($customer)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "0",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              },
+              {
+                "color": "#dc3c3d",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "value",
+        "text": {
+          "valueSize": 44
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Setup incomplete",
+      "description": "Devices that report a missing permission. A session on one of these needs somebody holding it.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "odv"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "odv"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT count(*) FILTER (WHERE NOT setup_ready) AS incomplete FROM stats.devices WHERE state = 'ACTIVE' AND customer IN ($customer)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "0",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              },
+              {
+                "color": "#dc3c3d",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "value",
+        "text": {
+          "valueSize": 44
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Never reported",
+      "description": "Registered and active, but never heard from.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "odv"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "odv"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT count(*) FILTER (WHERE last_seen_at IS NULL) AS never FROM stats.devices WHERE state = 'ACTIVE' AND customer IN ($customer)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "0",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "value",
+        "text": {
+          "valueSize": 44
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Devices online",
+      "description": "Counted from each device's own record of coming and going. Devices deleted since are not included.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "odv"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "odv"
+          },
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "WITH marks AS ( SELECT started_at AS at, online_change AS change, false AS tick FROM stats.connectivity WHERE started_at > $__timeFrom()::timestamptz AND customer IN ($customer) UNION ALL SELECT t, 0, true FROM generate_series($__timeFrom()::timestamptz, LEAST($__timeTo()::timestamptz, now()), GREATEST(($__timeTo()::timestamptz - $__timeFrom()::timestamptz) / 400, interval '1 minute')) t), counted AS ( SELECT at, tick, (SELECT count(*) FROM stats.devices WHERE connectivity = 'ONLINE' AND customer IN ($customer)) - COALESCE(sum(change) OVER (ORDER BY at DESC, tick ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 0) AS online FROM marks) SELECT at AS \"time\", online AS \"Devices online\" FROM counted WHERE tick ORDER BY at"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#257de0"
+          },
+          "noValue": "Nothing yet",
+          "min": 0,
+          "decimals": 0,
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "lineInterpolation": "stepAfter",
+            "showPoints": "never",
+            "axisSoftMin": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": false,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "bargauge",
+      "title": "Time online, by customer",
+      "description": "Share of the chosen period its devices were online, lowest first. A device counts from its first report.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "odv"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "odv"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "WITH p AS (SELECT device, customer, connectivity, GREATEST(started_at, $__timeFrom()::timestamptz) AS a, LEAST(COALESCE(ended_at, now()), $__timeTo()::timestamptz, now()) AS b, started_at FROM stats.connectivity WHERE state = 'ACTIVE' AND customer IN ($customer)) SELECT customer, round((100.0 * COALESCE(sum(EXTRACT(EPOCH FROM b - a)) FILTER (WHERE connectivity = 'ONLINE'), 0) / NULLIF(sum(EXTRACT(EPOCH FROM b - a)), 0))::numeric, 1) AS \"Time online\" FROM p WHERE b > a GROUP BY customer ORDER BY 2, 1 LIMIT 12"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#257de0"
+          },
+          "noValue": "Nothing yet",
+          "unit": "percent",
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#257de0",
+                "value": null
+              }
+            ]
+          },
+          "max": 100
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "valueMode": "text",
+        "namePlacement": "top",
+        "showUnfilled": false,
+        "sizing": "manual",
+        "minVizHeight": 40,
+        "minVizWidth": 8,
+        "maxVizHeight": 40,
+        "text": {
+          "titleSize": 13,
+          "valueSize": 13
+        },
+        "legend": {
+          "showLegend": false,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "reduceOptions": {
+          "calcs": [],
+          "fields": "",
+          "values": true,
+          "limit": 25
+        }
+      }
+    },
+    {
+      "id": 7,
+      "type": "table",
+      "title": "Most time offline",
+      "description": "In the chosen period.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "odv"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 12,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "odv"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "WITH p AS (SELECT device, customer, connectivity, GREATEST(started_at, $__timeFrom()::timestamptz) AS a, LEAST(COALESCE(ended_at, now()), $__timeTo()::timestamptz, now()) AS b, started_at FROM stats.connectivity WHERE state = 'ACTIVE' AND customer IN ($customer)) SELECT device AS \"Device\", customer AS \"Customer\", round(sum(EXTRACT(EPOCH FROM b - a)) FILTER (WHERE connectivity <> 'ONLINE'))::bigint AS \"Offline for\", count(*) FILTER (WHERE connectivity <> 'ONLINE' AND (connectivity = 'STALE' OR started_at < a)) AS \"Times lost\" FROM p WHERE b > a GROUP BY device, customer HAVING sum(EXTRACT(EPOCH FROM b - a)) FILTER (WHERE connectivity <> 'ONLINE') > 0 ORDER BY 3 DESC LIMIT 25"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "noValue": "Nothing yet",
+          "custom": {
+            "filterable": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Offline for"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dtdurations"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Times lost"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      }
+    },
+    {
+      "id": 8,
+      "type": "bargauge",
+      "title": "What incomplete setups are missing",
+      "description": "Now, among devices that report their permissions.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "odv"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "odv"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT missing, devices FROM ( SELECT 'Accessibility service' AS missing, count(*) FILTER (WHERE NOT accessibility) AS devices FROM stats.devices WHERE state = 'ACTIVE' AND customer IN ($customer) UNION ALL SELECT 'Battery exemption', count(*) FILTER (WHERE NOT battery_exempt) FROM stats.devices WHERE state = 'ACTIVE' AND customer IN ($customer) UNION ALL SELECT 'Display over other apps', count(*) FILTER (WHERE NOT overlay) FROM stats.devices WHERE state = 'ACTIVE' AND customer IN ($customer) UNION ALL SELECT 'Notifications', count(*) FILTER (WHERE NOT notifications) FROM stats.devices WHERE state = 'ACTIVE' AND customer IN ($customer)) m ORDER BY devices DESC"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#257de0"
+          },
+          "noValue": "Nothing yet",
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#257de0",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "valueMode": "text",
+        "namePlacement": "top",
+        "showUnfilled": false,
+        "sizing": "manual",
+        "minVizHeight": 40,
+        "minVizWidth": 8,
+        "maxVizHeight": 40,
+        "text": {
+          "titleSize": 13,
+          "valueSize": 13
+        },
+        "legend": {
+          "showLegend": false,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "reduceOptions": {
+          "calcs": [],
+          "fields": "",
+          "values": true,
+          "limit": 25
+        }
+      }
+    },
+    {
+      "id": 9,
+      "type": "bargauge",
+      "title": "App versions",
+      "description": "Active devices, now.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "odv"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 21,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "odv"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT CASE WHEN n <= 7 THEN client_version ELSE 'Other' END AS client_version, sum(devices)::int AS devices FROM ( SELECT client_version, count(*) AS devices, row_number() OVER (ORDER BY count(*) DESC, client_version) AS n FROM stats.devices WHERE state = 'ACTIVE' AND customer IN ($customer) GROUP BY client_version) v GROUP BY 1 ORDER BY min(n)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#257de0"
+          },
+          "noValue": "Nothing yet",
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#257de0",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "valueMode": "text",
+        "namePlacement": "top",
+        "showUnfilled": false,
+        "sizing": "manual",
+        "minVizHeight": 40,
+        "minVizWidth": 8,
+        "maxVizHeight": 40,
+        "text": {
+          "titleSize": 13,
+          "valueSize": 13
+        },
+        "legend": {
+          "showLegend": false,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "reduceOptions": {
+          "calcs": [],
+          "fields": "",
+          "values": true,
+          "limit": 25
+        }
+      }
+    },
+    {
+      "id": 10,
+      "type": "bargauge",
+      "title": "Operating systems",
+      "description": "Active devices, now.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "odv"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 21,
+        "w": 8,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "odv"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT CASE WHEN n <= 7 THEN os ELSE 'Other' END AS os, sum(devices)::int AS devices FROM ( SELECT os, count(*) AS devices, row_number() OVER (ORDER BY count(*) DESC, os) AS n FROM stats.devices WHERE state = 'ACTIVE' AND customer IN ($customer) GROUP BY os) v GROUP BY 1 ORDER BY min(n)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#257de0"
+          },
+          "noValue": "Nothing yet",
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#257de0",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "valueMode": "text",
+        "namePlacement": "top",
+        "showUnfilled": false,
+        "sizing": "manual",
+        "minVizHeight": 40,
+        "minVizWidth": 8,
+        "maxVizHeight": 40,
+        "text": {
+          "titleSize": 13,
+          "valueSize": 13
+        },
+        "legend": {
+          "showLegend": false,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "reduceOptions": {
+          "calcs": [],
+          "fields": "",
+          "values": true,
+          "limit": 25
+        }
+      }
+    }
+  ]
+}

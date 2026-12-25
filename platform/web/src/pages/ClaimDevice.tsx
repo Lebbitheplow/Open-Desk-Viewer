@@ -54,7 +54,42 @@ function EnterCode() {
           </button>
         </form>
       </Card>
+      <SetupSteps />
     </>
+  );
+}
+
+/** What to tell the person holding a device that does not have the app yet. */
+function SetupSteps() {
+  const { data } = useQuery({ queryKey: ['settings'], queryFn: () => apiClient.getSettings() });
+  const download = data?.client_download_url;
+
+  return (
+    <Card className="mt-6 max-w-xl p-5">
+      <h2 className="text-base font-medium text-gray-900">On an Android device</h2>
+      <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-gray-700">
+        <li>
+          {download ? (
+            <>
+              Install the app from{' '}
+              <a href={download} className="break-all text-indigo-600 underline">
+                {download}
+              </a>
+            </>
+          ) : (
+            'Install the app your administrator supplies.'
+          )}
+        </li>
+        <li>Open it. A registration code appears; enter it above.</li>
+        <li>
+          Follow the list under Set up this device in the app until every line is ticked. That is
+          done once.
+        </li>
+      </ol>
+      <p className="mt-3 text-sm text-gray-500">
+        The device then appears under Devices. Setup incomplete next to it means a line was missed.
+      </p>
+    </Card>
   );
 }
 

@@ -33,7 +33,12 @@ import (
 //
 // Everything here is a policy setting: what the person at the device may do,
 // and what the session records.
+//
+// Every key enrollment seeds a device with has to be here too. The portal sends
+// back what it read with one thing changed, so a seeded key that is refused
+// makes every change to that device fail.
 var pushableOptions = map[string]bool{
+	"enable-keyboard":                  true,
 	"enable-audio":                     true,
 	"enable-clipboard":                 true,
 	"enable-file-transfer":             true,
@@ -76,6 +81,17 @@ func (h *Handler) HandleDeviceDisconnect(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
+	// Browser sessions are held open by this API rather than reported by the
+	// device, so ending them needs no heartbeat: they close within seconds.
+	browserSessions := 0
+	if len(req.ConnIDs) == 0 && h.sessions != nil {
+		var err error
+		if browserSessions, err = h.sessions.TerminateForDevice(r.Context(), deviceID, userID); err != nil {
+			dbError(w, err, "failed to end browser sessions")
+			return
+		}
+	}
+
 	connIDs := req.ConnIDs
 	if len(connIDs) == 0 {
 		var err error
@@ -89,7 +105,7 @@ func (h *Handler) HandleDeviceDisconnect(w http.ResponseWriter, r *http.Request)
 	if len(connIDs) == 0 {
 		// Nothing to do is a success, not a 404: the caller asked for the
 		// device to have no live sessions, and it has none.
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"queued": 0})
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"queued": 0, "browser_sessions_ended": browserSessions})
 		return
 	}
 
@@ -118,6 +134,7 @@ func (h *Handler) HandleDeviceDisconnect(w http.ResponseWriter, r *http.Request)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"queued":                 len(connIDs),
 		"delivered_at_heartbeat": true,
+		"browser_sessions_ended": browserSessions,
 	})
 }
 
@@ -223,15 +240,18 @@ func (h *Handler) writeStrategy(w http.ResponseWriter, r *http.Request, deviceID
 	// out of its own strategy_timestamp.
 	modifiedAt := time.Now().Unix()
 
-	if _, err := h.db.Exec(r.Context(), `
+	// Two changes within a second still have to be two versions, or the device
+	// never hears of the later one.
+	if err := h.db.QueryRow(r.Context(), `
 		INSERT INTO device_strategies (device_id, config_options, modified_at, updated_by)
 		VALUES ($1, $2, $3, $4)
 		ON CONFLICT (device_id) DO UPDATE
 		SET config_options = EXCLUDED.config_options,
-		    modified_at = EXCLUDED.modified_at,
+		    modified_at = GREATEST(EXCLUDED.modified_at, device_strategies.modified_at + 1),
 		    updated_by = EXCLUDED.updated_by,
 		    updated_at = now()
-	`, deviceID, req.ConfigOptions, modifiedAt, userID); err != nil {
+		RETURNING modified_at
+	`, deviceID, req.ConfigOptions, modifiedAt, userID).Scan(&modifiedAt); err != nil {
 		dbError(w, err, "failed to store strategy")
 		return
 	}

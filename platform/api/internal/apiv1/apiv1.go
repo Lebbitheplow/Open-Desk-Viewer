@@ -22,6 +22,7 @@ import (
 	"github.com/OpenDeskViewer/platform/api/internal/httpx"
 	"github.com/OpenDeskViewer/platform/api/internal/identity"
 	"github.com/OpenDeskViewer/platform/api/internal/postgres"
+	"github.com/OpenDeskViewer/platform/api/internal/viewer"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -39,10 +40,19 @@ type Handler struct {
 	// It is nil when the deployment has not configured one, and the two routes
 	// that need it say so rather than half-creating a user; see users.go.
 	accounts identity.AccountProvisioner
+	// sessions is remote view in the browser; see viewer.go.
+	sessions *viewer.Service
+	// keys creates API keys; see apikeys.go.
+	keys KeyIssuer
+}
+
+// KeyIssuer stores a new API key and returns its value.
+type KeyIssuer interface {
+	CreateAPIKey(ctx context.Context, key identity.NewAPIKey) (id uuid.UUID, token string, err error)
 }
 
 // NewHandler creates a handler for the /api/v1 endpoints.
-func NewHandler(db *postgres.Pool, fleetService *fleet.Service, accessResolver access.Resolver, auditRecorder audit.Recorder, cfg *config.Config, passwords *devicepw.Service, accounts identity.AccountProvisioner) *Handler {
+func NewHandler(db *postgres.Pool, fleetService *fleet.Service, accessResolver access.Resolver, auditRecorder audit.Recorder, cfg *config.Config, passwords *devicepw.Service, accounts identity.AccountProvisioner, sessions *viewer.Service, keys KeyIssuer) *Handler {
 	return &Handler{
 		db:       db,
 		fleet:    fleetService,
@@ -51,6 +61,8 @@ func NewHandler(db *postgres.Pool, fleetService *fleet.Service, accessResolver a
 		cfg:      cfg,
 		devicepw: passwords,
 		accounts: accounts,
+		sessions: sessions,
+		keys:     keys,
 	}
 }
 
@@ -67,26 +79,39 @@ type Route struct {
 	// Mutating marks the routes that must write an audit event. The route-table
 	// test uses this to assert none is forgotten.
 	Mutating bool
+	// Keys marks the routes an API key may call. Leaving it out refuses keys,
+	// so a new route is closed to them until somebody decides otherwise.
+	Keys bool
 }
 
 // Routes returns every /api/v1 route.
 func (h *Handler) Routes() []Route {
 	return []Route{
-		{Pattern: "GET /api/v1/stats/dashboard", Handler: h.HandleStatsDashboard},
+		{Pattern: "GET /api/v1/stats/dashboard", Handler: h.HandleStatsDashboard, Keys: true},
 
-		{Pattern: "GET /api/v1/devices", Handler: h.HandleDevices},
-		{Pattern: "GET /api/v1/devices/{id}", Handler: h.HandleDeviceDetail},
-		{Pattern: "PATCH /api/v1/devices/{id}", Handler: h.HandleDeviceUpdate, Mutating: true},
+		{Pattern: "GET /api/v1/devices", Handler: h.HandleDevices, Keys: true},
+		{Pattern: "GET /api/v1/devices/{id}", Handler: h.HandleDeviceDetail, Keys: true},
+		{Pattern: "PATCH /api/v1/devices", Handler: h.HandleDevicesUpdate, Mutating: true, Keys: true},
+		{Pattern: "PATCH /api/v1/devices/{id}", Handler: h.HandleDeviceUpdate, Mutating: true, Keys: true},
 		{Pattern: "DELETE /api/v1/devices/{id}", Handler: h.HandleDeleteDevice, Mutating: true},
-		{Pattern: "POST /api/v1/devices/{id}/claim", Handler: h.HandleClaimDevice, Mutating: true},
-		{Pattern: "POST /api/v1/devices/{id}/reassign", Handler: h.HandleReassignDevice, Mutating: true},
+		{Pattern: "POST /api/v1/devices/{id}/claim", Handler: h.HandleClaimDevice, Mutating: true, Keys: true},
+		{Pattern: "POST /api/v1/devices/{id}/reassign", Handler: h.HandleReassignDevice, Mutating: true, Keys: true},
 		{Pattern: "POST /api/v1/devices/{id}/connect", Handler: h.HandleDeviceConnect, Mutating: true},
-		{Pattern: "GET /api/v1/devices/{id}/sessions", Handler: h.HandleDeviceSessions},
+		{Pattern: "GET /api/v1/devices/{id}/sessions", Handler: h.HandleDeviceSessions, Keys: true},
+
+		// Remote view in the browser. The stream itself is not here: it cannot
+		// carry an Authorization header, so main.go mounts it outside this
+		// table's middleware and it is authenticated by its ticket.
+		{Pattern: "POST /api/v1/devices/{id}/viewer-sessions", Handler: h.HandleCreateViewerSession, Mutating: true},
+		{Pattern: "GET /api/v1/viewer-sessions", Handler: h.HandleViewerSessions, Keys: true},
+		{Pattern: "POST /api/v1/viewer-sessions/{id}/login-proof", Handler: h.HandleViewerLoginProof, Mutating: true},
+		{Pattern: "POST /api/v1/viewer-sessions/{id}/terminate", Handler: h.HandleTerminateViewerSession, Mutating: true},
+		{Pattern: "PUT /api/v1/viewer-sessions/{id}/note", Handler: h.HandleViewerSessionNote, Mutating: true},
 
 		// The heartbeat control channel. Both are delivered on the device's
 		// next heartbeat rather than immediately; see internal/apiv1/control.go.
-		{Pattern: "POST /api/v1/devices/{id}/disconnect", Handler: h.HandleDeviceDisconnect, Mutating: true},
-		{Pattern: "GET /api/v1/devices/{id}/strategy", Handler: h.HandleDeviceStrategy},
+		{Pattern: "POST /api/v1/devices/{id}/disconnect", Handler: h.HandleDeviceDisconnect, Mutating: true, Keys: true},
+		{Pattern: "GET /api/v1/devices/{id}/strategy", Handler: h.HandleDeviceStrategy, Keys: true},
 		{Pattern: "PUT /api/v1/devices/{id}/strategy", Handler: h.HandleDeviceStrategy, Mutating: true},
 
 		// The platform-managed connection password. Reading it is a technician's
@@ -97,37 +122,39 @@ func (h *Handler) Routes() []Route {
 
 		// Ids that tried to report in without a credential. This is what
 		// auto-registration was replaced with.
-		{Pattern: "GET /api/v1/device-observations", Handler: h.HandleDeviceObservations},
+		{Pattern: "GET /api/v1/device-observations", Handler: h.HandleDeviceObservations, Keys: true},
 
 		// Monitoring: the history of connectivity changes the worker already
 		// performs, which used to be overwritten in a single column.
-		{Pattern: "GET /api/v1/devices/{id}/connectivity", Handler: h.HandleDeviceConnectivityHistory},
-		{Pattern: "GET /api/v1/monitoring/events", Handler: h.HandleFleetConnectivityHistory},
+		{Pattern: "GET /api/v1/devices/{id}/connectivity", Handler: h.HandleDeviceConnectivityHistory, Keys: true},
+		{Pattern: "GET /api/v1/monitoring/events", Handler: h.HandleFleetConnectivityHistory, Keys: true},
 
 		// Notifications: where those events are sent, and whether they arrived.
 		{Pattern: "GET /api/v1/notification-targets", Handler: h.HandleNotificationTargets},
 		{Pattern: "POST /api/v1/notification-targets", Handler: h.HandleCreateNotificationTarget, Mutating: true},
+		{Pattern: "PATCH /api/v1/notification-targets/{id}", Handler: h.HandleUpdateNotificationTarget, Mutating: true},
+		{Pattern: "POST /api/v1/notification-targets/{id}/test", Handler: h.HandleTestNotificationTarget, Mutating: true},
 		{Pattern: "DELETE /api/v1/notification-targets/{id}", Handler: h.HandleDeleteNotificationTarget, Mutating: true},
 		{Pattern: "GET /api/v1/notification-deliveries", Handler: h.HandleNotificationDeliveries},
 
-		{Pattern: "GET /api/v1/customers", Handler: h.HandleCustomers},
-		{Pattern: "POST /api/v1/customers", Handler: h.HandleCreateCustomer, Mutating: true},
-		{Pattern: "GET /api/v1/customers/{id}", Handler: h.HandleCustomerDetail},
-		{Pattern: "PATCH /api/v1/customers/{id}", Handler: h.HandleUpdateCustomer, Mutating: true},
+		{Pattern: "GET /api/v1/customers", Handler: h.HandleCustomers, Keys: true},
+		{Pattern: "POST /api/v1/customers", Handler: h.HandleCreateCustomer, Mutating: true, Keys: true},
+		{Pattern: "GET /api/v1/customers/{id}", Handler: h.HandleCustomerDetail, Keys: true},
+		{Pattern: "PATCH /api/v1/customers/{id}", Handler: h.HandleUpdateCustomer, Mutating: true, Keys: true},
 		{Pattern: "DELETE /api/v1/customers/{id}", Handler: h.HandleDeleteCustomer, Mutating: true},
-		{Pattern: "GET /api/v1/customers/{id}/locations", Handler: h.HandleLocations},
-		{Pattern: "POST /api/v1/customers/{id}/locations", Handler: h.HandleCreateLocation, Mutating: true},
-		{Pattern: "PATCH /api/v1/customers/{id}/locations/{locationId}", Handler: h.HandleUpdateLocation, Mutating: true},
+		{Pattern: "GET /api/v1/customers/{id}/locations", Handler: h.HandleLocations, Keys: true},
+		{Pattern: "POST /api/v1/customers/{id}/locations", Handler: h.HandleCreateLocation, Mutating: true, Keys: true},
+		{Pattern: "PATCH /api/v1/customers/{id}/locations/{locationId}", Handler: h.HandleUpdateLocation, Mutating: true, Keys: true},
 		{Pattern: "DELETE /api/v1/customers/{id}/locations/{locationId}", Handler: h.HandleDeleteLocation, Mutating: true},
 
-		{Pattern: "GET /api/v1/device-groups", Handler: h.HandleDeviceGroups},
-		{Pattern: "POST /api/v1/device-groups", Handler: h.HandleCreateDeviceGroup, Mutating: true},
-		{Pattern: "GET /api/v1/device-groups/{id}", Handler: h.HandleDeviceGroupDetail},
-		{Pattern: "PATCH /api/v1/device-groups/{id}", Handler: h.HandleUpdateDeviceGroup, Mutating: true},
+		{Pattern: "GET /api/v1/device-groups", Handler: h.HandleDeviceGroups, Keys: true},
+		{Pattern: "POST /api/v1/device-groups", Handler: h.HandleCreateDeviceGroup, Mutating: true, Keys: true},
+		{Pattern: "GET /api/v1/device-groups/{id}", Handler: h.HandleDeviceGroupDetail, Keys: true},
+		{Pattern: "PATCH /api/v1/device-groups/{id}", Handler: h.HandleUpdateDeviceGroup, Mutating: true, Keys: true},
 		{Pattern: "DELETE /api/v1/device-groups/{id}", Handler: h.HandleDeleteDeviceGroup, Mutating: true},
-		{Pattern: "GET /api/v1/device-groups/{id}/members", Handler: h.HandleDeviceGroupMembers},
-		{Pattern: "POST /api/v1/device-groups/{id}/members", Handler: h.HandleAddDeviceGroupMember, Mutating: true},
-		{Pattern: "DELETE /api/v1/device-groups/{id}/members/{deviceId}", Handler: h.HandleRemoveDeviceGroupMember, Mutating: true},
+		{Pattern: "GET /api/v1/device-groups/{id}/members", Handler: h.HandleDeviceGroupMembers, Keys: true},
+		{Pattern: "POST /api/v1/device-groups/{id}/members", Handler: h.HandleAddDeviceGroupMember, Mutating: true, Keys: true},
+		{Pattern: "DELETE /api/v1/device-groups/{id}/members/{deviceId}", Handler: h.HandleRemoveDeviceGroupMember, Mutating: true, Keys: true},
 
 		{Pattern: "GET /api/v1/support-groups", Handler: h.HandleSupportGroups},
 		{Pattern: "POST /api/v1/support-groups", Handler: h.HandleCreateSupportGroup, Mutating: true},
@@ -152,19 +179,39 @@ func (h *Handler) Routes() []Route {
 		{Pattern: "POST /api/v1/users/{id}/roles", Handler: h.HandleGrantRole, Mutating: true},
 		{Pattern: "DELETE /api/v1/users/{id}/roles/{role}", Handler: h.HandleRevokeRole, Mutating: true},
 
+		// The sign-in half of an account, which the identity provider holds.
+		{Pattern: "GET /api/v1/users/{id}/account", Handler: h.HandleUserAccount},
+		{Pattern: "POST /api/v1/users/{id}/reset-password", Handler: h.HandleResetUserPassword, Mutating: true},
+		{Pattern: "POST /api/v1/users/{id}/reset-mfa", Handler: h.HandleResetUserMFA, Mutating: true},
+		{Pattern: "POST /api/v1/users/{id}/unlock", Handler: h.HandleUnlockUser, Mutating: true},
+		{Pattern: "POST /api/v1/users/{id}/sign-out", Handler: h.HandleSignOutUser, Mutating: true},
+
+		// Who the caller is and what they may do.
+		{Pattern: "GET /api/v1/me", Handler: h.HandleMe},
+
+		// Credentials for scripts. No Keys here: a key must not be able to make
+		// another one, or list who holds them.
+		{Pattern: "GET /api/v1/api-keys", Handler: h.HandleAPIKeys},
+		{Pattern: "POST /api/v1/api-keys", Handler: h.HandleCreateAPIKey, Mutating: true},
+		{Pattern: "DELETE /api/v1/api-keys/{id}", Handler: h.HandleRevokeAPIKey, Mutating: true},
+
 		// Enrollment tokens are deliberately absent here. A working handler
 		// already exists in internal/rustdeskapi, and main.go mounts it at both
 		// /api/enrollment-tokens and /api/v1/enrollment-tokens. Reimplementing
 		// it would give the two paths two chances to disagree about who may
 		// issue a token.
 
-		{Pattern: "GET /api/v1/audit/events", Handler: h.HandleAuditEvents},
-		{Pattern: "GET /api/v1/audit/sessions", Handler: h.HandleAuditSessions},
+		{Pattern: "GET /api/v1/audit/events", Handler: h.HandleAuditEvents, Keys: true},
+		{Pattern: "GET /api/v1/audit/sessions", Handler: h.HandleAuditSessions, Keys: true},
 
 		// Reporting. One route rather than three, because the three differ only
 		// in their query and their columns, and three handlers would be three
 		// chances for the CSV and JSON paths to drift.
-		{Pattern: "GET /api/v1/reports/{report}", Handler: h.HandleReport},
+		{Pattern: "GET /api/v1/reports/{report}", Handler: h.HandleReport, Keys: true},
+
+		// The Grafana dashboards. Caddy asks about each request to them on a
+		// route main.go mounts, which a browser never calls itself.
+		{Pattern: "GET /api/v1/statistics/session", Handler: h.HandleStatisticsSession},
 
 		{Pattern: "GET /api/v1/settings", Handler: h.HandleSettings},
 	}
@@ -175,7 +222,11 @@ func (h *Handler) Register(mux interface {
 	HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request))
 }) {
 	for _, route := range h.Routes() {
-		mux.HandleFunc(route.Pattern, route.Handler)
+		handler := refuseKeys(route.Handler)
+		if route.Keys {
+			handler = AllowKeys(route.Handler)
+		}
+		mux.HandleFunc(route.Pattern, handler)
 	}
 }
 

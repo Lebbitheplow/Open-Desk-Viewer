@@ -1,6 +1,8 @@
 package apiv1
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -17,9 +19,72 @@ type Customer struct {
 	Name        string    `json:"name"`
 	ExternalID  *string   `json:"external_id,omitempty"`
 	Description *string   `json:"description,omitempty"`
-	DeviceCount int64     `json:"device_count"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	// The contact fields are what a technician searches by when somebody rings.
+	ContactName  *string   `json:"contact_name,omitempty"`
+	ContactEmail *string   `json:"contact_email,omitempty"`
+	ContactPhone *string   `json:"contact_phone,omitempty"`
+	Address      *string   `json:"address,omitempty"`
+	DeviceCount  int64     `json:"device_count"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+// customerColumns is the select list every customer query shares.
+const customerColumns = `
+	c.id, c.code, c.name, c.external_id, c.description,
+	c.contact_name, c.contact_email, c.contact_phone, c.address,
+	c.created_at, c.updated_at,
+	(SELECT COUNT(*) FROM devices d WHERE d.customer_id = c.id)`
+
+func scanCustomer(row interface{ Scan(...any) error }) (Customer, error) {
+	var c Customer
+	err := row.Scan(&c.ID, &c.Code, &c.Name, &c.ExternalID, &c.Description,
+		&c.ContactName, &c.ContactEmail, &c.ContactPhone, &c.Address,
+		&c.CreatedAt, &c.UpdatedAt, &c.DeviceCount)
+	return c, err
+}
+
+// customerFields is the body of a create or an update. A pointer that is nil
+// was not sent; one that is empty clears the column.
+type customerFields struct {
+	Code         *string `json:"code"`
+	Name         *string `json:"name"`
+	ExternalID   *string `json:"external_id"`
+	Description  *string `json:"description"`
+	ContactName  *string `json:"contact_name"`
+	ContactEmail *string `json:"contact_email"`
+	ContactPhone *string `json:"contact_phone"`
+	Address      *string `json:"address"`
+}
+
+// clean trims and bounds every field that was sent.
+func (f *customerFields) clean() error {
+	for _, field := range []struct {
+		name  string
+		value *string
+		limit int
+	}{
+		{"code", f.Code, 100}, {"name", f.Name, 255},
+		{"external_id", f.ExternalID, 255}, {"description", f.Description, 4000},
+		{"contact_name", f.ContactName, 255}, {"contact_email", f.ContactEmail, 255},
+		{"contact_phone", f.ContactPhone, 64}, {"address", f.Address, 1000},
+	} {
+		if field.value == nil {
+			continue
+		}
+		cleaned, err := cleanText(field.name, *field.value, field.limit)
+		if err != nil {
+			return err
+		}
+		*field.value = cleaned
+	}
+	if (f.Code != nil && *f.Code == "") || (f.Name != nil && *f.Name == "") {
+		return errors.New("code and name may not be empty")
+	}
+	if f.ContactEmail != nil && *f.ContactEmail != "" && !plausibleEmail(*f.ContactEmail) {
+		return errors.New("contact_email is not a valid email address")
+	}
+	return nil
 }
 
 // Location is a site belonging to a customer.
@@ -41,20 +106,31 @@ func (h *Handler) HandleCustomers(w http.ResponseWriter, r *http.Request) {
 
 	p := parsePage(r)
 
+	var conditions []string
+	var args []any
+	for _, term := range searchTerms(r.URL.Query().Get("q")) {
+		args = append(args, term.pattern)
+		clause := customerSearchClause(len(args))
+		if term.digits != "" {
+			args = append(args, term.digits)
+			clause = "(" + clause + " OR " + phoneSearchClause(len(args)) + ")"
+		}
+		conditions = append(conditions, clause)
+	}
+	where := ""
+	if len(conditions) > 0 {
+		where = " WHERE " + strings.Join(conditions, " AND ")
+	}
+
 	var total int64
-	if err := h.db.QueryRow(r.Context(), `SELECT COUNT(*) FROM customers`).Scan(&total); err != nil {
+	if err := h.db.QueryRow(r.Context(), `SELECT COUNT(*) FROM customers c`+where, args...).Scan(&total); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to count customers")
 		return
 	}
 
-	rows, err := h.db.Query(r.Context(), `
-		SELECT c.id, c.code, c.name, c.external_id, c.description, c.created_at, c.updated_at,
-		       COUNT(d.id)
-		FROM customers c
-		LEFT JOIN devices d ON d.customer_id = c.id
-		GROUP BY c.id
-		ORDER BY c.name
-		LIMIT $1 OFFSET $2`, p.PageSize, p.Offset)
+	args = append(args, p.PageSize, p.Offset)
+	rows, err := h.db.Query(r.Context(), `SELECT `+customerColumns+` FROM customers c`+where+
+		fmt.Sprintf(" ORDER BY c.name, c.id LIMIT $%d OFFSET $%d", len(args)-1, len(args)), args...)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to list customers")
 		return
@@ -63,9 +139,8 @@ func (h *Handler) HandleCustomers(w http.ResponseWriter, r *http.Request) {
 
 	customers := make([]Customer, 0)
 	for rows.Next() {
-		var c Customer
-		if err := rows.Scan(&c.ID, &c.Code, &c.Name, &c.ExternalID, &c.Description,
-			&c.CreatedAt, &c.UpdatedAt, &c.DeviceCount); err != nil {
+		c, err := scanCustomer(rows)
+		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "failed to read customer")
 			return
 		}
@@ -89,12 +164,8 @@ func (h *Handler) HandleCustomerDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var c Customer
-	err := h.db.QueryRow(r.Context(), `
-		SELECT c.id, c.code, c.name, c.external_id, c.description, c.created_at, c.updated_at,
-		       (SELECT COUNT(*) FROM devices d WHERE d.customer_id = c.id)
-		FROM customers c WHERE c.id = $1`, customerID).
-		Scan(&c.ID, &c.Code, &c.Name, &c.ExternalID, &c.Description, &c.CreatedAt, &c.UpdatedAt, &c.DeviceCount)
+	c, err := scanCustomer(h.db.QueryRow(r.Context(),
+		`SELECT `+customerColumns+` FROM customers c WHERE c.id = $1`, customerID))
 	if err != nil {
 		dbError(w, err, "failed to read customer")
 		return
@@ -110,30 +181,27 @@ func (h *Handler) HandleCreateCustomer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req struct {
-		Code        string `json:"code"`
-		Name        string `json:"name"`
-		ExternalID  string `json:"external_id"`
-		Description string `json:"description"`
-	}
+	var req customerFields
 	if !decodeBody(w, r, &req) {
 		return
 	}
-
-	req.Code = strings.TrimSpace(req.Code)
-	req.Name = strings.TrimSpace(req.Name)
-	if req.Code == "" || req.Name == "" {
+	if req.Code == nil || req.Name == nil {
 		writeJSONError(w, http.StatusBadRequest, "code and name are required")
 		return
 	}
+	if err := req.clean(); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
-	var c Customer
-	err := h.db.QueryRow(r.Context(), `
-		INSERT INTO customers (code, name, external_id, description)
-		VALUES ($1, $2, $3, $4)
-		RETURNING id, code, name, external_id, description, created_at, updated_at`,
-		req.Code, req.Name, nullableString(req.ExternalID), nullableString(req.Description)).
-		Scan(&c.ID, &c.Code, &c.Name, &c.ExternalID, &c.Description, &c.CreatedAt, &c.UpdatedAt)
+	c, err := scanCustomer(h.db.QueryRow(r.Context(), `
+		INSERT INTO customers AS c (code, name, external_id, description,
+		                            contact_name, contact_email, contact_phone, address)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		RETURNING `+customerColumns,
+		req.Code, req.Name, derefOrNil(req.ExternalID), derefOrNil(req.Description),
+		derefOrNil(req.ContactName), derefOrNil(req.ContactEmail),
+		derefOrNil(req.ContactPhone), derefOrNil(req.Address)))
 	if err != nil {
 		dbError(w, err, "failed to create customer")
 		return
@@ -163,30 +231,35 @@ func (h *Handler) HandleUpdateCustomer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req struct {
-		Code        *string `json:"code"`
-		Name        *string `json:"name"`
-		ExternalID  *string `json:"external_id"`
-		Description *string `json:"description"`
-	}
+	var req customerFields
 	if !decodeBody(w, r, &req) {
 		return
 	}
+	if err := req.clean(); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
-	var c Customer
-	err := h.db.QueryRow(r.Context(), `
-		UPDATE customers
-		SET code        = COALESCE($2, code),
-		    name        = COALESCE($3, name),
-		    external_id = CASE WHEN $4::boolean THEN $5 ELSE external_id END,
-		    description = CASE WHEN $6::boolean THEN $7 ELSE description END,
-		    updated_at  = now()
+	c, err := scanCustomer(h.db.QueryRow(r.Context(), `
+		UPDATE customers AS c
+		SET code          = COALESCE($2, code),
+		    name          = COALESCE($3, name),
+		    external_id   = CASE WHEN $4::boolean THEN $5 ELSE external_id END,
+		    description   = CASE WHEN $6::boolean THEN $7 ELSE description END,
+		    contact_name  = CASE WHEN $8::boolean THEN $9 ELSE contact_name END,
+		    contact_email = CASE WHEN $10::boolean THEN $11 ELSE contact_email END,
+		    contact_phone = CASE WHEN $12::boolean THEN $13 ELSE contact_phone END,
+		    address       = CASE WHEN $14::boolean THEN $15 ELSE address END,
+		    updated_at    = now()
 		WHERE id = $1
-		RETURNING id, code, name, external_id, description, created_at, updated_at`,
+		RETURNING `+customerColumns,
 		customerID, req.Code, req.Name,
 		req.ExternalID != nil, derefOrNil(req.ExternalID),
-		req.Description != nil, derefOrNil(req.Description)).
-		Scan(&c.ID, &c.Code, &c.Name, &c.ExternalID, &c.Description, &c.CreatedAt, &c.UpdatedAt)
+		req.Description != nil, derefOrNil(req.Description),
+		req.ContactName != nil, derefOrNil(req.ContactName),
+		req.ContactEmail != nil, derefOrNil(req.ContactEmail),
+		req.ContactPhone != nil, derefOrNil(req.ContactPhone),
+		req.Address != nil, derefOrNil(req.Address)))
 	if err != nil {
 		dbError(w, err, "failed to update customer")
 		return

@@ -27,6 +27,7 @@ services:
       retries: 5
     networks:
       - opendeskviewer-network
+      - statistics
     restart: unless-stopped
 
   # ========== Keycloak ==========
@@ -81,9 +82,16 @@ services:
   hbbs:
     image: rustdesk/rustdesk-server:latest
     container_name: opendeskviewer-hbbs
-    command: hbbs -r hbbr:21117 -k _
+    # -r is handed to devices, so it has to be a name they can resolve. The
+    # compose service name is not one.
+    command: hbbs -r ${PUBLIC_HOST:-localhost}:${RELAY_PORT:-21117} -k _
+    # The image runs in /root and writes id_ed25519 to its working directory.
+    # hbbs and hbbr share the volume because -k _ makes each check clients
+    # against the key it finds there: with one volume each they generate two
+    # different keys, and the relay refuses every client the rendezvous server
+    # sent to it.
     volumes:
-      - hbbs_data:/data
+      - rustdesk_keys:/root
     # 21115 NAT type test, 21116 rendezvous (TCP and UDP), 21118 websocket.
     # 21117 belongs to hbbr and must not be published here: both services
     # binding it makes `docker compose up` fail on "port is already allocated".
@@ -102,7 +110,10 @@ services:
     container_name: opendeskviewer-hbbr
     command: hbbr -k _
     volumes:
-      - hbbr_data:/data
+      - rustdesk_keys:/root
+    # Only one of the two may generate the key.
+    depends_on:
+      - hbbs
     ports:
       - "${RELAY_PORT:-21117}:${RELAY_PORT:-21117}"
       - "21119:21119"
@@ -148,6 +159,16 @@ services:
       - KEYCLOAK_CLIENT_SECRET=${OIDC_CLIENT_SECRET}
       - PUBLIC_HOST=${PUBLIC_HOST}
       - RUSTDESK_PUBLIC_KEY=${RUSTDESK_PUBLIC_KEY}
+      # Browser sessions. The API joins the relay on the technician's behalf,
+      # over the internal network; the browser only ever talks to the API.
+      - VIEWER_RENDEZVOUS_URL=${VIEWER_RENDEZVOUS_URL:-ws://hbbs:21118}
+      - VIEWER_RELAY_URL=${VIEWER_RELAY_URL:-ws://hbbr:21119}
+      - VIEWER_MAX_SESSION_MINUTES=${VIEWER_MAX_SESSION_MINUTES:-480}
+      - VIEWER_MAX_SESSIONS_PER_USER=${VIEWER_MAX_SESSIONS_PER_USER:-5}
+      - REQUIRE_MFA=${REQUIRE_MFA:-true}
+      - CLIENT_DOWNLOAD_URL=${CLIENT_DOWNLOAD_URL:-}
+      # Setting the dashboards' password is what switches the link to them on.
+      - STATISTICS_ENABLED=${GRAFANA_DB_PASSWORD:+true}
       - JWT_SECRET=${JWT_SECRET}
       # No default. An unset key fails the API's startup validation, which is
       # the intended outcome: a placeholder would give every deployment that
@@ -243,6 +264,7 @@ services:
       - "${CADDY_HTTPS_PORT:-443}:443"
     networks:
       - opendeskviewer-network
+      - statistics
     depends_on:
       api:
         condition: service_healthy
@@ -250,13 +272,103 @@ services:
         condition: service_started
     restart: unless-stopped
 
+  # ========== Statistics (optional) ==========
+  # Off unless COMPOSE_PROFILES in .env includes statistics. See "Statistics" in
+  # README.md.
+  #
+  # Gives the dashboards' database role its password. Migration 000017 creates
+  # the role and decides what it may read, but a migration cannot hold a secret.
+  # It runs on every start, so changing the password in .env is enough.
+  grafana-db:
+    image: postgres:16-alpine
+    container_name: opendeskviewer-grafana-db
+    profiles: [statistics]
+    environment:
+      PGHOST: postgres
+      PGDATABASE: ${POSTGRES_DB}
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD:-}
+    command:
+      - sh
+      - -ec
+      - |
+        : "$${GRAFANA_DB_PASSWORD:?GRAFANA_DB_PASSWORD is required for the statistics profile}"
+        echo "ALTER ROLE odv_grafana LOGIN PASSWORD :'password'" |
+          psql -v ON_ERROR_STOP=1 -v password="$$GRAFANA_DB_PASSWORD"
+    networks:
+      - opendeskviewer-network
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: "no"
+
+  grafana:
+    image: grafana/grafana:13.4.1
+    container_name: opendeskviewer-grafana
+    profiles: [statistics]
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD:-}
+      GF_SERVER_ROOT_URL: https://${PUBLIC_HOST:-localhost}/grafana/
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      # Nobody signs in to Grafana. Caddy asks the API who each request is from
+      # and says so in these headers, having removed any the browser sent, and
+      # nothing but Caddy can reach this container. So there is no login page.
+      GF_AUTH_PROXY_ENABLED: "true"
+      GF_AUTH_PROXY_HEADER_NAME: X-WEBAUTH-USER
+      GF_AUTH_PROXY_HEADERS: Role:X-WEBAUTH-ROLE
+      # Look the role up again on every request rather than every 15 minutes.
+      GF_AUTH_PROXY_SYNC_TTL: "0"
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_DISABLE_SIGNOUT_MENU: "true"
+      GF_AUTH_BASIC_ENABLED: "false"
+      # Grafana locks out whoever came first when their role changes unless its
+      # organisation has an administrator, so it gets one that nobody can use:
+      # password sign-in is off above, and this is not the default password.
+      GF_SECURITY_ADMIN_USER: unused
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_DB_PASSWORD:-}
+      # It shares an address with the portal, so its pages get a script policy.
+      GF_SECURITY_CONTENT_SECURITY_POLICY: "true"
+      GF_SECURITY_COOKIE_SECURE: "true"
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      # Nothing leaves this deployment, and nothing is installed at run time.
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_ANALYTICS_FEEDBACK_LINKS_ENABLED: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_PLUGINS_PLUGIN_ADMIN_ENABLED: "false"
+      GF_PLUGINS_PUBLIC_KEY_RETRIEVAL_DISABLED: "true"
+      GF_SNAPSHOTS_ENABLED: "false"
+      GF_PUBLIC_DASHBOARDS_ENABLED: "false"
+      # Device alerts are the portal's; see its Alerts page.
+      GF_UNIFIED_ALERTING_ENABLED: "false"
+      GF_USERS_DEFAULT_THEME: light
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/odv-fleet.json
+    volumes:
+      - ../platform/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../platform/grafana/dashboards:/etc/grafana/dashboards:ro
+      # Dashboards administrators make for themselves.
+      - grafana_data:/var/lib/grafana
+    networks:
+      - statistics
+    depends_on:
+      grafana-db:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
 networks:
   opendeskviewer-network:
     driver: bridge
+  # Grafana, and the two things it talks to. No way out to the internet.
+  statistics:
+    internal: true
 
 volumes:
   postgres_data:
-  hbbs_data:
-  hbbr_data:
+  rustdesk_keys:
   caddy_data:
   caddy_config:
+  grafana_data:

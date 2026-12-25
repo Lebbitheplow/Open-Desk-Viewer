@@ -58,6 +58,7 @@ func idorCases(f *fixture) []idorCase {
 
 		{pattern: "GET /api/v1/devices", method: http.MethodGet, path: "/api/v1/devices?pageSize=100", want: http.StatusOK, wantScoped: true},
 		{pattern: "GET /api/v1/devices/{id}", method: http.MethodGet, path: "/api/v1/devices/" + dev, want: http.StatusForbidden},
+		{pattern: "PATCH /api/v1/devices", method: http.MethodPatch, path: "/api/v1/devices", body: `{"devices":[{"id":"` + dev + `","name":"stolen"}]}`, want: http.StatusForbidden},
 		{pattern: "PATCH /api/v1/devices/{id}", method: http.MethodPatch, path: "/api/v1/devices/" + dev, body: `{"name":"stolen"}`, want: http.StatusForbidden},
 		{pattern: "DELETE /api/v1/devices/{id}", method: http.MethodDelete, path: "/api/v1/devices/" + dev, want: http.StatusForbidden},
 		{pattern: "POST /api/v1/devices/{id}/claim", method: http.MethodPost, path: "/api/v1/devices/" + dev + "/claim", body: `{"customer_id":"` + cust + `"}`, want: http.StatusForbidden},
@@ -83,6 +84,8 @@ func idorCases(f *fixture) []idorCase {
 		{pattern: "GET /api/v1/monitoring/events", method: http.MethodGet, path: "/api/v1/monitoring/events", want: http.StatusForbidden},
 		{pattern: "GET /api/v1/notification-targets", method: http.MethodGet, path: "/api/v1/notification-targets", want: http.StatusForbidden},
 		{pattern: "POST /api/v1/notification-targets", method: http.MethodPost, path: "/api/v1/notification-targets", body: `{"name":"Injected","url":"https://attacker.example/hook"}`, want: http.StatusForbidden},
+		{pattern: "PATCH /api/v1/notification-targets/{id}", method: http.MethodPatch, path: "/api/v1/notification-targets/" + uuid.NewString(), body: `{"enabled":false}`, want: http.StatusForbidden},
+		{pattern: "POST /api/v1/notification-targets/{id}/test", method: http.MethodPost, path: "/api/v1/notification-targets/" + uuid.NewString() + "/test", want: http.StatusForbidden},
 		{pattern: "DELETE /api/v1/notification-targets/{id}", method: http.MethodDelete, path: "/api/v1/notification-targets/" + uuid.NewString(), want: http.StatusForbidden},
 		{pattern: "GET /api/v1/notification-deliveries", method: http.MethodGet, path: "/api/v1/notification-deliveries", want: http.StatusForbidden},
 
@@ -129,9 +132,32 @@ func idorCases(f *fixture) []idorCase {
 		{pattern: "POST /api/v1/users/{id}/roles", method: http.MethodPost, path: fmt.Sprintf("/api/v1/users/%d/roles", f.tech1ID), body: `{"role":"Administrator"}`, want: http.StatusForbidden},
 		{pattern: "DELETE /api/v1/users/{id}/roles/{role}", method: http.MethodDelete, path: "/api/v1/users/" + other + "/roles/Technician", want: http.StatusForbidden},
 
+		// Taking over somebody's sign-in, one control at a time.
+		{pattern: "GET /api/v1/users/{id}/account", method: http.MethodGet, path: "/api/v1/users/" + other + "/account", want: http.StatusForbidden},
+		{pattern: "POST /api/v1/users/{id}/reset-password", method: http.MethodPost, path: "/api/v1/users/" + other + "/reset-password", want: http.StatusForbidden},
+		{pattern: "POST /api/v1/users/{id}/reset-mfa", method: http.MethodPost, path: "/api/v1/users/" + other + "/reset-mfa", want: http.StatusForbidden},
+		{pattern: "POST /api/v1/users/{id}/unlock", method: http.MethodPost, path: "/api/v1/users/" + other + "/unlock", want: http.StatusForbidden},
+		{pattern: "POST /api/v1/users/{id}/sign-out", method: http.MethodPost, path: "/api/v1/users/" + other + "/sign-out", want: http.StatusForbidden},
+		// A key acts with an administrator's rights, so making one is the same
+		// escalation as being granted the role.
+		{pattern: "GET /api/v1/api-keys", method: http.MethodGet, path: "/api/v1/api-keys", want: http.StatusForbidden},
+		{pattern: "POST /api/v1/api-keys", method: http.MethodPost, path: "/api/v1/api-keys", body: `{"name":"Injected","can_write":true}`, want: http.StatusForbidden},
+		{pattern: "DELETE /api/v1/api-keys/{id}", method: http.MethodDelete, path: "/api/v1/api-keys/" + uuid.NewString(), want: http.StatusForbidden},
+		{pattern: "GET /api/v1/me", method: http.MethodGet, path: "/api/v1/me", want: http.StatusOK, wantScoped: true},
+
+		// A browser session on another group's device, and another technician's
+		// open session: watching it end, answering for it, or writing on it.
+		{pattern: "POST /api/v1/devices/{id}/viewer-sessions", method: http.MethodPost, path: "/api/v1/devices/" + f.device4.String() + "/viewer-sessions", body: `{}`, want: http.StatusForbidden},
+		{pattern: "GET /api/v1/viewer-sessions", method: http.MethodGet, path: "/api/v1/viewer-sessions", want: http.StatusOK, wantScoped: true},
+		{pattern: "POST /api/v1/viewer-sessions/{id}/login-proof", method: http.MethodPost, path: "/api/v1/viewer-sessions/" + foreignViewerSession + "/login-proof", body: `{"salt":"s","challenge":"c"}`, want: http.StatusForbidden},
+		{pattern: "POST /api/v1/viewer-sessions/{id}/terminate", method: http.MethodPost, path: "/api/v1/viewer-sessions/" + foreignViewerSession + "/terminate", want: http.StatusForbidden},
+		{pattern: "PUT /api/v1/viewer-sessions/{id}/note", method: http.MethodPut, path: "/api/v1/viewer-sessions/" + foreignViewerSession + "/note", body: `{"note":"x"}`, want: http.StatusForbidden},
+
 		{pattern: "GET /api/v1/audit/events", method: http.MethodGet, path: "/api/v1/audit/events", want: http.StatusForbidden},
 		{pattern: "GET /api/v1/reports/{report}", method: http.MethodGet, path: "/api/v1/reports/access-review", want: http.StatusForbidden},
 		{pattern: "GET /api/v1/audit/sessions", method: http.MethodGet, path: "/api/v1/audit/sessions?pageSize=100", want: http.StatusOK, wantScoped: true},
+
+		{pattern: "GET /api/v1/statistics/session", method: http.MethodGet, path: "/api/v1/statistics/session", want: http.StatusForbidden},
 
 		// Settings are deployment-wide and carry no per-resource data, so a
 		// technician reading them is not an IDOR. Listed so the completeness
@@ -205,7 +231,7 @@ func TestIDORSweepCoversEveryRoute(t *testing.T) {
 	// Routes() reads no field of the handler, so a zero handler is enough to
 	// ask it for the table.
 	registered := map[string]bool{}
-	for _, route := range apiv1.NewHandler(nil, nil, nil, nil, nil, nil, nil).Routes() {
+	for _, route := range apiv1.NewHandler(nil, nil, nil, nil, nil, nil, nil, nil, nil).Routes() {
 		registered[route.Pattern] = true
 		if !covered[route.Pattern] {
 			t.Errorf("route %s has no IDOR case; add one to idorCases", route.Pattern)
@@ -282,6 +308,24 @@ func seedSessions(t *testing.T, f *fixture) {
 	`, f.device4, f.tech2ID, f.device1, f.tech1ID); err != nil {
 		t.Fatalf("failed to seed connection sessions: %v", err)
 	}
+	seedViewerSession(t, f, foreignViewerSession, f.device4, f.tech2ID)
+	seedViewerSession(t, f, uuid.NewString(), f.device1, f.tech1ID)
+}
+
+// foreignViewerSession is tech2's open browser session.
+const foreignViewerSession = "11111111-1111-1111-1111-111111111111"
+
+// seedViewerSession inserts a browser session that is open now. Its history row
+// is one more session in the device's audit list.
+func seedViewerSession(t *testing.T, f *fixture, id string, device uuid.UUID, user int64) {
+	t.Helper()
+	f.mustExec(t, `
+		WITH history AS (
+			INSERT INTO connection_sessions (device_id, user_id, protocol, status)
+			VALUES ($2::uuid, $3::bigint, 'browser', 'STARTED') RETURNING id
+		)
+		INSERT INTO viewer_sessions (id, connection_session_id, device_id, user_id, ticket_hash, ticket_expires_at, started_at, last_alive_at)
+		SELECT $1::text::uuid, history.id, $2::uuid, $3::bigint, md5($1::text), now(), now(), now() FROM history`, id, device, user)
 }
 
 // counts is the state the sweep must not move.
@@ -302,6 +346,8 @@ func snapshot(t *testing.T, f *fixture) map[string]int64 {
 		// route on the surface that would send fleet data to an address the
 		// caller chose, so it is worth counting explicitly.
 		"notification_targets",
+		"viewer_sessions",
+		"api_keys",
 	} {
 		var n int64
 		if err := f.db.QueryRow(ctx, `SELECT COUNT(*) FROM `+table).Scan(&n); err != nil {
@@ -333,8 +379,8 @@ func TestScopedListsExcludeForeignRows(t *testing.T) {
 	}
 
 	sessions := decodeList(t, tech.do(t, http.MethodGet, "/api/v1/audit/sessions?pageSize=100", ""))
-	if sessions.Total != 1 {
-		t.Errorf("expected the technician to see exactly their own device's session, got total=%d", sessions.Total)
+	if sessions.Total != 2 {
+		t.Errorf("expected the technician to see exactly the sessions on their own device, got total=%d", sessions.Total)
 	}
 	for _, raw := range sessions.Data {
 		var s struct {
