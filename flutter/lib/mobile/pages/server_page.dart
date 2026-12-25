@@ -15,6 +15,7 @@ import '../../models/platform_model.dart';
 import '../../models/server_model.dart';
 import 'home_page.dart';
 import '../widgets/device_registration_card.dart';
+import '../widgets/device_setup_card.dart';
 
 class ServerPage extends StatefulWidget implements PageShape {
   @override
@@ -211,10 +212,17 @@ class _ServerPageState extends State<ServerPage> {
                       mainAxisAlignment: MainAxisAlignment.start,
                       children: [
                         const DeviceRegistrationCard(),
+                        const DeviceSetupCard(),
                         buildPresetPasswordWarningMobile(),
                         gFFI.serverModel.isStart
                             ? ServerInfo()
-                            : ServiceNotRunningNotification(),
+                            // Sharing starts by itself once setup is done, so
+                            // there is nothing to press while it is not.
+                            : ValueListenableBuilder<bool>(
+                                valueListenable: DeviceSetupCard.pending,
+                                builder: (context, pending, child) => pending
+                                    ? const SizedBox.shrink()
+                                    : ServiceNotRunningNotification()),
                         const ConnectionManager(),
                         const PermissionChecker(),
                         SizedBox.fromSize(size: const Size(0, 15.0)),

@@ -1639,12 +1639,16 @@ impl Connection {
         const RETRY_BACKOFF_SECS: [u64; 2] = [10, 30];
         const ATTEMPTS: usize = RETRY_BACKOFF_SECS.len() + 1;
         let body = v.to_string();
+        // OpenDeskViewer: nobody is signed in on a managed device, so it reports
+        // under its enrollment credential. Without this every record was
+        // answered 401 and dropped.
+        let auth = crate::hbbs_http::sync::device_auth_header();
         let started = Instant::now();
         let mut attempt = 0usize;
         loop {
             attempt += 1;
             let (retryable, err) =
-                match crate::post_request_with_status(url.clone(), body.clone(), "").await {
+                match crate::post_request_with_status(url.clone(), body.clone(), &auth).await {
                     Ok((status, text)) => {
                         if (200..300).contains(&status) {
                             // Success is an empty body. hbbs reports handler
@@ -1860,7 +1864,7 @@ impl Connection {
             .get(&self.session_key())
             .map(|s| s.last_recv_time.clone());
         self.normalize_conn_audit_auth_fields();
-        let mut audit = json!({"peer": ((&self.lr.my_id, &self.lr.my_name)), "type": conn_type});
+        let mut audit = json!({"peer": ((&self.lr.my_id, &self.lr.my_name)), "type": conn_type, "ip": self.ip.clone()});
         if self.conn_audit_primary_auth != ConnAuditPrimaryAuth::None {
             audit["primary_auth"] = json!(self.conn_audit_primary_auth.as_i64());
         }

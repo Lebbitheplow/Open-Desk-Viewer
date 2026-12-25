@@ -83,6 +83,7 @@
         <activity
             android:name=".PermissionRequestTransparentActivity"
             android:excludeFromRecents="true"
+            android:taskAffinity=""
             android:theme="@style/Transparent" />
 
         <service

@@ -4081,6 +4081,11 @@ void earlyAssert() {
 }
 
 void checkUpdate() {
+  // OpenDeskViewer: upstream's newer version is not a newer version of this app.
+  // Installing it replaces a managed client with one that belongs to nobody, and
+  // it was offered to whoever is holding the device. Updates to a managed device
+  // come from whoever deployed it.
+  if (isAndroid) return;
   if (!isWeb) {
     if (!bind.isCustomClient()) {
       platformFFI.registerEventHandler(

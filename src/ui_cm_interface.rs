@@ -295,6 +295,17 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
             crate::clipboard::try_empty_clipboard_files(ClipboardSide::Host, id);
         }
 
+        // OpenDeskViewer: the app's window clears this notification too, but a
+        // device started by a boot has no window.
+        #[cfg(target_os = "android")]
+        if let Err(e) = scrap::android::call_main_service_set_by_name(
+            "remove_connection",
+            Some(&id.to_string()),
+            None,
+        ) {
+            log::debug!("remove_connection err:{}", e);
+        }
+
         #[cfg(any(target_os = "android"))]
         if CLIENTS
             .read()

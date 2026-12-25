@@ -14,10 +14,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.ClipboardManager
-import android.net.Uri
 import android.os.Bundle
-import android.os.PowerManager
-import android.provider.Settings
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
@@ -76,9 +73,13 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
-        // Returning from a settings page lands here, so this is where the setup
-        // takes its next step. No-op once everything is granted.
-        advanceUnattendedSetup()
+        // Returning from a settings page lands here. If that was the grant screen
+        // capture was waiting for, take it now.
+        if (startedHeadless && !askedForProjection && !MainService.isReady &&
+            UnattendedSetup.accessibility(this)
+        ) {
+            startHeadless()
+        }
         val inputPer = InputService.isOpen
         activity.runOnUiThread {
             flutterMethodChannel?.invokeMethod(
@@ -110,86 +111,32 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    // Sends the operator to the two settings pages that decide whether this
-    // device stays reachable: battery optimisation, which otherwise kills the
-    // service, and overlay, which BootReceiver checks before starting on boot.
-    // Silent when already granted, so it is a one-time cost per device.
-    // Which grants we have already put in front of the operator this launch,
-    // so declining one does not put us in a loop on every resume.
-    private val askedGrants = mutableSetOf<String>()
+    // Whether this launch started the background service, and whether it has
+    // already asked for a projection. Once per launch: declining the question
+    // must not bring it back every time the app returns to the front.
+    private var startedHeadless = false
+    private var askedForProjection = false
 
-    // Ask for one missing grant, and only one.
+    // Starts MainService on the path a boot uses: it registers the device, and
+    // acquires screen capture only when that takes nobody's attention.
     //
-    // These are special-access settings pages, not runtime permissions: each is
-    // a separate Activity the operator has to come back from. Firing all three
-    // in a row -- which is what this did at first -- stacks them, so only the
-    // last is answered and the device ends up half provisioned, with a session
-    // that shows the screen and ignores every tap. onResume calls this again
-    // each time they return, so the setup walks forward one page at a time and
-    // stops of its own accord once everything is granted.
-    private fun advanceUnattendedSetup() {
-        try {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
-
-            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            if (!pm.isIgnoringBatteryOptimizations(packageName)) {
-                if (askedGrants.add("battery")) {
-                    Log.d(logTag, "unattended setup: asking for the battery exemption")
-                    startActivity(
-                        Intent(
-                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                            Uri.parse("package:$packageName")
-                        )
-                    )
-                }
-                return
-            }
-
-            if (!Settings.canDrawOverlays(this)) {
-                if (askedGrants.add("overlay")) {
-                    Log.d(logTag, "unattended setup: asking for the overlay grant")
-                    startActivity(
-                        Intent(
-                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                            Uri.parse("package:$packageName")
-                        )
-                    )
-                }
-                return
-            }
-
-            // Last, because it is the one that needs a toggle inside a list and
-            // is the most likely to be abandoned. Remote input and the
-            // clipboard both run through InputService: without it a session is
-            // video only.
-            if (!isInputServiceEnabled()) {
-                if (askedGrants.add("accessibility")) {
-                    Log.d(logTag, "unattended setup: asking for the accessibility grant")
-                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                }
-                return
-            }
-
-            Log.i(logTag, "unattended setup: every grant is in place")
-        } catch (e: Exception) {
-            Log.w(logTag, "unattended setup step failed: $e")
+    // That is either the PROJECT_MEDIA op, or the accessibility service, which
+    // answers the consent dialog itself. Without both, a dialog here would be
+    // one more thing to tap on top of the setup list; the list comes first, and
+    // onResume picks this up when the last line has been dealt with.
+    private fun startHeadless() {
+        startedHeadless = true
+        val canAnswer = UnattendedSetup.accessibility(this)
+        if (canAnswer) askedForProjection = true
+        val it = Intent(this, MainService::class.java).apply {
+            action = ACT_INIT_MEDIA_PROJECTION_AND_SERVICE
+            putExtra(EXT_INIT_FROM_BOOT, true)
+            putExtra(EXT_ALLOW_CONSENT_PROMPT, canAnswer)
         }
-    }
-
-    // Whether our accessibility service is in the enabled list. Read from
-    // Settings.Secure rather than AccessibilityManager: the latter reports
-    // services that are enabled and running, and we want to know whether the
-    // grant exists at all before the service has had a chance to start.
-    private fun isInputServiceEnabled(): Boolean {
-        return try {
-            val enabled = Settings.Secure.getString(
-                contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-            ) ?: return false
-            enabled.contains("$packageName/", ignoreCase = true) &&
-                enabled.contains("InputService", ignoreCase = true)
-        } catch (e: Exception) {
-            Log.w(logTag, "could not read the accessibility service list: $e")
-            false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(it)
+        } else {
+            startService(it)
         }
     }
 
@@ -331,32 +278,7 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
                 START_SERVICE_HEADLESS -> {
-                    // Without these two the service is killed in doze and
-                    // BootReceiver refuses to start at all, so the device drops
-                    // off the fleet on the first screen lock and never returns.
-                    // Both are special-access grants: they cannot be requested
-                    // as runtime permissions, only by sending the operator to
-                    // the settings page once. An MDM policy grants them without
-                    // any of this.
-                    advanceUnattendedSetup()
-                    // EXT_INIT_FROM_BOOT so MainService takes the boot path:
-                    // it registers, and it only reaches for a projection when
-                    // the PROJECT_MEDIA op makes that silent. A customer never
-                    // sees a dialog either way.
-                    val it = Intent(this, MainService::class.java).apply {
-                        action = ACT_INIT_MEDIA_PROJECTION_AND_SERVICE
-                        // FROM_BOOT starts the Rust side; ALLOW_CONSENT_PROMPT
-                        // says a person is here, so capture can be acquired on
-                        // this launch even before the device is provisioned
-                        // with the PROJECT_MEDIA op.
-                        putExtra(EXT_INIT_FROM_BOOT, true)
-                        putExtra(EXT_ALLOW_CONSENT_PROMPT, true)
-                    }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        startForegroundService(it)
-                    } else {
-                        startService(it)
-                    }
+                    startHeadless()
                     result.success(true)
                 }
                 GET_START_ON_BOOT_OPT -> {
@@ -390,6 +312,17 @@ class MainActivity : FlutterActivity() {
                 }
                 GET_DEVICE_SERIAL -> {
                     result.success(deviceSerial(context))
+                }
+                GET_SETUP_STATUS -> {
+                    result.success(UnattendedSetup.status(this))
+                }
+                OPEN_SETUP_STEP -> {
+                    if (call.arguments is String) {
+                        UnattendedSetup.open(this, call.arguments as String)
+                        result.success(true)
+                    } else {
+                        result.success(false)
+                    }
                 }
                 GET_VALUE -> {
                     if (call.arguments is String) {

@@ -21,7 +21,10 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.ViewGroup.LayoutParams
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.KeyEvent as KeyEventAndroid
+import android.view.View
 import android.view.ViewConfiguration
+import android.view.WindowManager
+import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.media.AudioManager
 import android.accessibilityservice.AccessibilityServiceInfo
@@ -96,6 +99,38 @@ class InputService : AccessibilityService() {
     }
 
     private val logTag = "input service"
+    private var keepScreenOnView: View? = null
+
+    // Samsung takes a screen wake lock away from an app that is not in front
+    // after a few seconds, and the screen of a locked phone goes dark in the
+    // middle of a session. A window that asks for the screen is left alone. This
+    // one is a single clear pixel that nobody can see, touch or focus.
+    fun keepScreenOn(on: Boolean) {
+        Handler(Looper.getMainLooper()).post {
+            val windows = getSystemService(WINDOW_SERVICE) as WindowManager
+            try {
+                if (on && keepScreenOnView == null && isOpen) {
+                    val view = View(this)
+                    windows.addView(view, WindowManager.LayoutParams(
+                        1, 1,
+                        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                        WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
+                            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                        PixelFormat.TRANSLUCENT
+                    ))
+                    keepScreenOnView = view
+                } else if (!on) {
+                    keepScreenOnView?.let { windows.removeView(it) }
+                    keepScreenOnView = null
+                }
+            } catch (e: Exception) {
+                Log.w(logTag, "could not change the keep-screen-on window: $e")
+                if (!on) keepScreenOnView = null
+            }
+        }
+    }
+
     private var leftIsDown = false
     private var touchPath = Path()
     private var stroke: GestureDescription.StrokeDescription? = null
@@ -156,10 +191,10 @@ class InputService : AccessibilityService() {
                     }
 
                     override fun onFailure(errorCode: Int) {
-                        // ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT (2) is expected
-                        // when polling faster than the OS allows; the caller simply
-                        // tries again on the next tick.
-                        Log.d(logTag, "takeScreenshot failed, code=$errorCode")
+                        // Asked a moment before the OS allows; the caller tries again.
+                        if (errorCode != ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
+                            Log.d(logTag, "takeScreenshot failed, code=$errorCode")
+                        }
                         onResult(null)
                     }
                 }

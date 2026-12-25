@@ -261,6 +261,16 @@ async fn start_hbbs_sync_async() {
                 // the request for one and the acknowledgement of the last.
                 let password_version = applied_password_version();
                 v["password_version"] = json!(password_version);
+                // OpenDeskViewer: what this device still has to allow before it
+                // can be reached with nobody at it. The portal shows it, so the
+                // gap is found before somebody needs the device.
+                #[cfg(target_os = "android")]
+                if let Some(readiness) = scrap::android::call_main_service_get_by_name("readiness")
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                {
+                    v["readiness"] = readiness;
+                }
                 if let Ok(s) = crate::post_request(url.clone(), v.to_string(), &device_auth_header()).await {
                     if let Ok(mut rsp) = serde_json::from_str::<HashMap::<&str, Value>>(&s) {
                         if rsp.remove("sysinfo").is_some() {
@@ -352,7 +362,7 @@ const SERIAL_OPTION: &str = "odv-serial";
 // The header form post_request expects is "Name: Value" (src/common.rs:1475).
 // An empty string means no header, which is what an unenrolled device sends and
 // what the server answers 401 to.
-fn device_auth_header() -> String {
+pub(crate) fn device_auth_header() -> String {
     let token = Config::get_option(DEVICE_TOKEN_OPTION);
     if token.is_empty() {
         return "".to_owned();

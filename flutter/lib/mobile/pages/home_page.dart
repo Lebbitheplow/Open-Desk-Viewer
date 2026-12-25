@@ -26,6 +26,9 @@ class HomePage extends StatefulWidget {
 
 class HomePageState extends State<HomePage> {
   var _selectedIndex = 0;
+  // OpenDeskViewer: a managed device opens on its own page, where registration
+  // and setup are, not on the one for connecting to somebody else.
+  var _homeIndex = 0;
   int get selectedIndex => _selectedIndex;
   final List<PageShape> _pages = [];
   int _chatPageTabIndex = -1;
@@ -43,6 +46,9 @@ class HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     initPages();
+    final own = _pages.indexWhere((page) => page is ServerPage);
+    if (own != -1) _homeIndex = own;
+    _selectedIndex = _homeIndex;
   }
 
   void initPages() {
@@ -63,9 +69,9 @@ class HomePageState extends State<HomePage> {
   Widget build(BuildContext context) {
     return WillPopScope(
         onWillPop: () async {
-          if (_selectedIndex != 0) {
+          if (_selectedIndex != _homeIndex) {
             setState(() {
-              _selectedIndex = 0;
+              _selectedIndex = _homeIndex;
             });
           } else {
             return true;

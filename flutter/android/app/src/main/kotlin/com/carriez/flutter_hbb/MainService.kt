@@ -108,6 +108,14 @@ class MainService : Service() {
             "is_start" -> {
                 isStart.toString()
             }
+            "readiness" -> {
+                val mode = when {
+                    !isStart -> ""
+                    usingFallbackCapture -> "screenshot"
+                    else -> "projection"
+                }
+                UnattendedSetup.readiness(this, mediaProjection != null, mode).toString()
+            }
             else -> ""
         }
     }
@@ -177,6 +185,12 @@ class MainService : Service() {
                 Log.d(logTag, "from rust:stop_capture")
                 stopCapture()
             }
+            "remove_connection" -> {
+                // The app's own window clears this too, but on a device started
+                // by a boot there is no window, and the notice that somebody is
+                // connected outlived the session it was about.
+                arg1.toIntOrNull()?.let { cancelNotification(it) }
+            }
             "half_scale" -> {
                 val halfScale = arg1.toBoolean()
                 if (isHalfScale != halfScale) {
@@ -195,6 +209,19 @@ class MainService : Service() {
 
     private val powerManager: PowerManager by lazy { applicationContext.getSystemService(Context.POWER_SERVICE) as PowerManager }
     private val wakeLock: PowerManager.WakeLock by lazy { powerManager.newWakeLock(PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.SCREEN_BRIGHT_WAKE_LOCK, "rustdesk:wakelock")}
+    // Held while a session is watching. A screen that is off draws nothing, so
+    // a technician connecting to a sleeping device got no picture at all, and
+    // one that went to sleep halfway froze. ON_AFTER_RELEASE leaves the device
+    // to its own timeout afterwards rather than going dark in somebody's hand.
+    private val sessionWakeLock: PowerManager.WakeLock by lazy {
+        @Suppress("DEPRECATION")
+        powerManager.newWakeLock(
+            PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                PowerManager.ON_AFTER_RELEASE,
+            "rustdesk:session"
+        ).apply { setReferenceCounted(false) }
+    }
+    private val keyguardManager: KeyguardManager by lazy { applicationContext.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager }
 
     companion object {
         private var _isReady = false // media permission ready status
@@ -237,14 +264,21 @@ class MainService : Service() {
     // means an unattended device is viewable with nothing but the accessibility
     // grant the product already requires for input.
     private var usingFallbackCapture = false
-    // One projection-upgrade request per fallback session, reset when capture
-    // stops, so a session never raises the consent dialog more than once.
+    // Set from the moment a session wants a picture until it ends, across the
+    // restarts a resize causes and whether or not capture could start.
+    private var captureWanted = false
+    // One projection request per session, reset when the session ends, so it
+    // never raises the consent dialog more than once.
     private var projectionUpgradeRequested = false
     private var fallbackCaptureBuffer: ByteBuffer? = null
-    // The OS rejects screenshots taken closer together than roughly this; asking
-    // a little faster than the floor keeps the rate near the cap without a busy
-    // loop of rejections.
-    private val fallbackCaptureIntervalMs = 250L
+    // Which screenshot loop is the current one. A restart leaves the old loop's
+    // next tick pending, and without this it carried on beside the new one.
+    @Volatile
+    private var fallbackLoop = 0
+    // The OS refuses a screenshot asked for within 333 ms of the last one, or
+    // within a second on Android 11.
+    private val fallbackCaptureIntervalMs =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 340L else 1010L
 
     // notification
     private lateinit var notificationManager: NotificationManager
@@ -285,7 +319,7 @@ class MainService : Service() {
         userPresentReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 if (intent?.action == Intent.ACTION_USER_PRESENT &&
-                    isStart && usingFallbackCapture
+                    captureWanted && mediaProjection == null
                 ) {
                     Log.i(logTag, "device unlocked; retrying the projection upgrade")
                     // Allow one more consent attempt now that the keyguard is gone.
@@ -299,6 +333,8 @@ class MainService : Service() {
 
     override fun onDestroy() {
         checkMediaPermission()
+        PermissionRequestTransparentActivity.cancelForSession()
+        releaseSessionWakeLock()
         userPresentReceiver?.let {
             try {
                 unregisterReceiver(it)
@@ -366,7 +402,10 @@ class MainService : Service() {
                 SCREEN_INFO.scale = scale
                 SCREEN_INFO.dpi = dpi
                 if (isStart) {
-                    stopCapture()
+                    // The same session at a new size, so not stopCapture():
+                    // that ends the session's claim on the projection, and the
+                    // restart then asked for it a second time.
+                    stopPipeline()
                     FFI.refreshScreen()
                     startCapture()
                 } else {
@@ -415,15 +454,21 @@ class MainService : Service() {
             // Nullable now: a sticky restart arrives with no intent at all, so
             // there is no projection token on it and the branch below applies.
             intent?.getParcelableExtra<Intent>(EXT_MEDIA_PROJECTION_RES_INTENT)?.let {
-                mediaProjection =
+                val projection =
                     mediaProjectionManager.getMediaProjection(Activity.RESULT_OK, it)
-                checkMediaPermission()
+                mediaProjection = projection
+                projection?.registerCallback(object : MediaProjection.Callback() {
+                    override fun onStop() = onProjectionStopped(projection)
+                }, Handler(Looper.getMainLooper()))
                 _isReady = true
-                // If this token arrived to upgrade a screenshot-fallback session
-                // (the consent dialog the accessibility service just accepted),
-                // switch that session to full-rate capture now.
+                checkMediaPermission()
+                // If this token arrived for a running session (the consent
+                // dialog the accessibility service just accepted), give that
+                // session the full-rate picture now.
                 if (isStart && usingFallbackCapture) {
                     swapToProjectionCapture()
+                } else if (captureWanted && !isStart) {
+                    startCapture()
                 }
             } ?: let {
                 if (fromBoot && (isProjectMediaAllowed() || allowConsentPrompt)) {
@@ -522,7 +567,7 @@ class MainService : Service() {
         }
     }
 
-    private fun requestMediaProjection() {
+    private fun requestMediaProjection(forSession: Boolean = false) {
         // Open the auto-accept window before the dialog can appear, so the
         // accessibility service answers this consent dialog -- the one we are
         // about to raise -- and only this one. The instance path also polls for
@@ -531,40 +576,100 @@ class MainService : Service() {
         InputService.ctx?.beginConsentAutoAccept() ?: InputService.expectMediaProjectionConsent()
         val intent = Intent(this, PermissionRequestTransparentActivity::class.java).apply {
             action = ACT_REQUEST_MEDIA_PROJECTION
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            putExtra(EXT_FOR_SESSION, forSession)
+            // The activity has no task affinity, so this is a task of its own.
+            // In ours, answering it brought the app to the front over whatever
+            // the person at the device was doing, and left it there.
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION
         }
         startActivity(intent)
     }
 
-    // Ask for a real projection while a screenshot-fallback session is running,
-    // so an unattended device can be upgraded from a few frames a second to
-    // full rate. Guarded so a session does not raise the dialog repeatedly:
-    // only when the accessibility service is present to auto-accept it, and not
-    // while a projection is already held or a request is already in flight.
+    // Ask for a real projection while a session is running without one, so an
+    // unattended device goes from a few frames a second to full rate. Only when
+    // the accessibility service is there to answer the dialog, once per session,
+    // and never behind a lock screen: the dialog cannot be answered there, and
+    // it would be waiting for the owner when they next unlock the device.
+    // userPresentReceiver tries again if that happens while the session lasts.
     private fun upgradeFallbackToProjection() {
-        if (mediaProjection != null || !usingFallbackCapture) return
+        if (mediaProjection != null || !captureWanted) return
         if (!InputService.isOpen) return
         if (projectionUpgradeRequested) return
+        if (keyguardManager.isKeyguardLocked) {
+            Log.i(logTag, "device is locked; asking for a projection once it is unlocked")
+            return
+        }
         projectionUpgradeRequested = true
-        Log.i(logTag, "requesting a MediaProjection to upgrade the screenshot fallback")
-        requestMediaProjection()
+        Log.i(logTag, "requesting a MediaProjection for this session")
+        PermissionRequestTransparentActivity.expectForSession()
+        requestMediaProjection(forSession = true)
+    }
+
+    // Android ended the projection: another app started one, somebody stopped it
+    // from the status bar, or (Android 15) the device was locked. The token is
+    // dead, and using it again throws, so forget it here.
+    @Synchronized
+    private fun onProjectionStopped(projection: MediaProjection) {
+        if (mediaProjection !== projection) return
+        Log.i(logTag, "the MediaProjection was stopped by the system")
+        dropProjection()
+        if (!isStart || usingFallbackCapture) return
+        // A lock is nobody's decision about this session, so it carries on with
+        // screenshots. Otherwise somebody at the device, or an app they opened,
+        // took the screen back, and that is not ours to work around.
+        if (keyguardManager.isKeyguardLocked || !powerManager.isInteractive) {
+            stopPipeline()
+            startCapture()
+        }
+    }
+
+    private fun dropProjection() {
+        mediaProjection = null
+        virtualDisplay?.release()
+        virtualDisplay = null
+        _isReady = false
+        checkMediaPermission()
+    }
+
+    private fun holdSessionWakeLock() {
+        // Same setting the app shows as "Keep screen on". "Never" still wakes the
+        // screen once: a session that starts black is no use to anybody.
+        if (FFI.getLocalOption("keep-screen-on") == "never") {
+            sessionWakeLock.acquire(5000)
+        } else {
+            @SuppressLint("WakelockTimeout")
+            sessionWakeLock.acquire()
+            InputService.ctx?.keepScreenOn(true)
+        }
+    }
+
+    private fun releaseSessionWakeLock() {
+        InputService.ctx?.keepScreenOn(false)
+        if (sessionWakeLock.isHeld) sessionWakeLock.release()
     }
 
     // Replace a running screenshot-fallback session with the full-rate
     // MediaProjection pipeline, without dropping _isStart, so the remote side
     // sees the stream sharpen rather than cut out and resume.
+    @Synchronized
     private fun swapToProjectionCapture() {
         val mp = mediaProjection ?: return
         if (!isStart || !usingFallbackCapture) return
         Log.i(logTag, "swapping screenshot fallback to full-rate MediaProjection")
         // Stop the screenshot loop first; its next tick sees this and returns.
         usingFallbackCapture = false
+        fallbackLoop++
         updateScreenInfo(resources.configuration.orientation)
+        // A resize just now has already restarted capture on the projection.
+        if (imageReader != null) return
         surface = createSurface()
-        if (useVP9) {
-            startVP9VideoRecorder(mp)
-        } else {
-            startRawVideoRecorder(mp)
+        if (!startRecorder(mp)) {
+            surface?.release()
+            imageReader?.close()
+            imageReader = null
+            usingFallbackCapture = true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) scheduleFallbackScreenshot(++fallbackLoop)
+            return
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             if (audioRecordHandle.createAudioRecorder(false, mediaProjection)) {
@@ -616,34 +721,31 @@ class MainService : Service() {
         return audioRecordHandle.onVoiceCallClosed(mediaProjection)
     }
 
+    @Synchronized
     fun startCapture(): Boolean {
         if (isStart) {
             return true
         }
+        captureWanted = true
+        holdSessionWakeLock()
 
         updateScreenInfo(resources.configuration.orientation)
         Log.d(logTag, "Start Capture")
 
         // No projection: fall back to accessibility screenshots if we can, so an
         // unattended or just-rebooted device is still viewable instead of black.
-        val useFallback = mediaProjection == null
-        if (useFallback) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !InputService.isOpen) {
-                Log.w(logTag, "startCapture fail: no MediaProjection, and no accessibility screenshot fallback (sdk=${Build.VERSION.SDK_INT}, input=${InputService.isOpen})")
-                return false
-            }
-            Log.i(logTag, "startCapture: no MediaProjection, using accessibility screenshot fallback")
-            prepareFallbackBuffer()
-            usingFallbackCapture = true
-        } else {
+        val projection = mediaProjection
+        var recording = false
+        if (projection != null) {
             surface = createSurface()
-
-            if (useVP9) {
-                startVP9VideoRecorder(mediaProjection!!)
-            } else {
-                startRawVideoRecorder(mediaProjection!!)
+            recording = startRecorder(projection)
+            if (!recording) {
+                imageReader?.close()
+                imageReader = null
+                surface?.release()
             }
-
+        }
+        if (recording) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 if (!audioRecordHandle.createAudioRecorder(false, mediaProjection)) {
                     Log.d(logTag, "createAudioRecorder fail")
@@ -652,6 +754,17 @@ class MainService : Service() {
                     audioRecordHandle.startAudioRecorder()
                 }
             }
+        } else {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !InputService.isOpen) {
+                Log.w(logTag, "startCapture fail: no MediaProjection, and no accessibility screenshot fallback (sdk=${Build.VERSION.SDK_INT}, input=${InputService.isOpen})")
+                // Before Android 11 there are no screenshots, but the
+                // accessibility service can still answer the consent dialog.
+                upgradeFallbackToProjection()
+                return false
+            }
+            Log.i(logTag, "startCapture: no MediaProjection, using accessibility screenshot fallback")
+            prepareFallbackBuffer()
+            usingFallbackCapture = true
         }
 
         checkMediaPermission()
@@ -659,7 +772,7 @@ class MainService : Service() {
         FFI.setFrameRawEnable("video",true)
         MainActivity.rdClipboardManager?.setCaptureStarted(_isStart)
         if (usingFallbackCapture && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            scheduleFallbackScreenshot()
+            scheduleFallbackScreenshot(++fallbackLoop)
             // The screenshot fallback is only a few frames a second, so try to
             // upgrade to a full-rate MediaProjection in the background: request
             // one and let the accessibility service auto-accept the consent
@@ -684,20 +797,26 @@ class MainService : Service() {
     // we never outrun the OS rate limit. Stops as soon as capture stops or the
     // accessibility service goes away.
     @RequiresApi(Build.VERSION_CODES.R)
-    private fun scheduleFallbackScreenshot() {
-        if (!isStart || !usingFallbackCapture) return
+    private fun scheduleFallbackScreenshot(loop: Int) {
+        if (!isStart || !usingFallbackCapture || loop != fallbackLoop) return
         val svc = InputService.ctx
         if (svc == null) {
             Log.w(logTag, "fallback capture: accessibility service gone, stopping")
             return
         }
+        val asked = SystemClock.uptimeMillis()
         svc.requestScreenshot { bmp ->
             if (bmp != null && isStart && usingFallbackCapture) {
                 pushFallbackFrame(bmp)
             }
             bmp?.recycle()
             if (isStart && usingFallbackCapture) {
-                serviceHandler?.postDelayed({ scheduleFallbackScreenshot() }, fallbackCaptureIntervalMs)
+                // Android counts from one request to the next, so the time this
+                // one took is part of the wait. A refusal means it was asked a
+                // moment early, and costs only that moment.
+                val taken = SystemClock.uptimeMillis() - asked
+                val wait = if (bmp == null) 100L else (fallbackCaptureIntervalMs - taken).coerceAtLeast(0L)
+                serviceHandler?.postDelayed({ scheduleFallbackScreenshot(loop) }, wait)
             }
         }
     }
@@ -728,16 +847,26 @@ class MainService : Service() {
         }
     }
 
+    // The session is over. Whatever it asked of the person at the device goes
+    // with it, so nothing is left on their screen.
     @Synchronized
     fun stopCapture() {
         Log.d(logTag, "Stop Capture")
+        captureWanted = false
+        // a later session may ask again
+        projectionUpgradeRequested = false
+        PermissionRequestTransparentActivity.cancelForSession()
+        stopPipeline()
+        releaseSessionWakeLock()
+    }
+
+    @Synchronized
+    private fun stopPipeline() {
         FFI.setFrameRawEnable("video",false)
         _isStart = false
         MainActivity.rdClipboardManager?.setCaptureStarted(_isStart)
         // stop the fallback screenshot loop; its next tick sees this and returns
         usingFallbackCapture = false
-        // a later fallback session may upgrade again
-        projectionUpgradeRequested = false
         // release video
         if (reuseVirtualDisplay) {
             // The virtual display video projection can be paused by calling `setSurface(null)`.
@@ -804,18 +933,24 @@ class MainService : Service() {
         return isReady
     }
 
-    private fun startRawVideoRecorder(mp: MediaProjection) {
-        Log.d(logTag, "startRawVideoRecorder,screen info:$SCREEN_INFO")
-        if (surface == null) {
-            Log.d(logTag, "startRawVideoRecorder failed,surface is null")
-            return
-        }
-        createOrSetVirtualDisplay(mp, surface!!)
+    // False when Android refuses the projection we hold.
+    private fun startRecorder(mp: MediaProjection): Boolean {
+        return if (useVP9) startVP9VideoRecorder(mp) else startRawVideoRecorder(mp)
     }
 
-    private fun startVP9VideoRecorder(mp: MediaProjection) {
+    private fun startRawVideoRecorder(mp: MediaProjection): Boolean {
+        Log.d(logTag, "startRawVideoRecorder,screen info:$SCREEN_INFO")
+        val target = surface
+        if (target == null) {
+            Log.d(logTag, "startRawVideoRecorder failed,surface is null")
+            return false
+        }
+        return createOrSetVirtualDisplay(mp, target)
+    }
+
+    private fun startVP9VideoRecorder(mp: MediaProjection): Boolean {
         createMediaCodec()
-        videoEncoder?.let {
+        return videoEncoder?.let {
             surface = it.createInputSurface()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 surface!!.setFrameRate(1F, FRAME_RATE_COMPATIBILITY_DEFAULT)
@@ -823,13 +958,13 @@ class MainService : Service() {
             it.setCallback(cb)
             it.start()
             createOrSetVirtualDisplay(mp, surface!!)
-        }
+        } ?: false
     }
 
     // https://github.com/bk138/droidVNC-NG/blob/b79af62db5a1c08ed94e6a91464859ffed6f4e97/app/src/main/java/net/christianbeier/droidvnc_ng/MediaProjectionService.java#L250
     // Reuse virtualDisplay if it exists, to avoid media projection confirmation dialog every connection.
-    private fun createOrSetVirtualDisplay(mp: MediaProjection, s: Surface) {
-        try {
+    private fun createOrSetVirtualDisplay(mp: MediaProjection, s: Surface): Boolean {
+        return try {
             virtualDisplay?.let {
                 it.resize(SCREEN_INFO.width, SCREEN_INFO.height, SCREEN_INFO.dpi)
                 it.setSurface(s)
@@ -840,10 +975,15 @@ class MainService : Service() {
                     s, null, null
                 )
             }
+            true
         } catch (e: SecurityException) {
-            Log.w(logTag, "createOrSetVirtualDisplay: got SecurityException, re-requesting confirmation");
-            // This initiates a prompt dialog for the user to confirm screen projection.
-            requestMediaProjection()
+            // The token is no longer good. Upstream asks the person at the
+            // device for another here. The caller goes on with screenshots
+            // instead, and the session asks for a new one the same way as a
+            // session that never had one.
+            Log.w(logTag, "createOrSetVirtualDisplay: the projection was refused: $e")
+            dropProjection()
+            false
         }
     }
 

@@ -42,6 +42,9 @@ const val EXT_INIT_FROM_BOOT = "EXT_INIT_FROM_BOOT"
 // never sets it: nobody is there to answer.
 const val EXT_ALLOW_CONSENT_PROMPT = "EXT_ALLOW_CONSENT_PROMPT"
 const val EXT_MEDIA_PROJECTION_RES_INTENT = "MEDIA_PROJECTION_RES_INTENT"
+// The projection is wanted by a running remote session, and by nothing once
+// that session ends.
+const val EXT_FOR_SESSION = "EXT_FOR_SESSION"
 const val EXT_LOGIN_REQ_NOTIFY = "LOGIN_REQ_NOTIFY"
 
 // Activity requestCode
@@ -63,6 +66,8 @@ const val SYNC_APP_DIR_CONFIG_PATH = "sync_app_dir"
 const val GET_VALUE = "get_value"
 const val GET_MANAGED_CONFIG = "get_managed_config"
 const val GET_DEVICE_SERIAL = "get_device_serial"
+const val GET_SETUP_STATUS = "get_setup_status"
+const val OPEN_SETUP_STEP = "open_setup_step"
 
 // Managed configuration key for an asset tag pushed by the MDM. Preferred over
 // the hardware serial because it is the identifier the customer's own systems

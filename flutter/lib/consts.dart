@@ -455,6 +455,8 @@ class AndroidChannel {
   static final kGetManagedConfig = "get_managed_config";
   static final kGetDeviceSerial = "get_device_serial";
   static final kStartServiceHeadless = "start_service_headless";
+  static final kGetSetupStatus = "get_setup_status";
+  static final kOpenSetupStep = "open_setup_step";
 }
 
 /// flutter/packages/flutter/lib/src/services/keyboard_key.dart -> _keyLabels
