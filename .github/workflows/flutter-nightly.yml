@@ -1,9 +1,8 @@
 name: Flutter Nightly Build
 
 on:
-  schedule:
-    # schedule build every night
-    - cron: "0 0 * * *"
+  # OpenDeskViewer: upstream runs this every night and publishes the result as a
+  # prerelease. Here it runs only when started by hand.
   workflow_dispatch:
 
 jobs:
